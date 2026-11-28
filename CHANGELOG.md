@@ -2,6 +2,12 @@
 
 All notable changes to Kladde. Versions follow [Semantic Versioning](https://semver.org), commit messages
 [Conventional Commits](https://www.conventionalcommits.org).
+## [0.13.0](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.13.0) – 2026-11-28
+
+### 🚀 Features
+
+- **markdown:** Ctrl+E and Ctrl+Shift+V switch a Plain Text tab to Markdown ([106c0c4](https://github.com/LukasDoubleU/Kladde/commit/106c0c49ef7bde302373cbfd0eda9eb9c21311b2))
+- **window:** Show the active file's full path in the window title ([d2cb491](https://github.com/LukasDoubleU/Kladde/commit/d2cb491d318421f3932bb121f173da97ea76d60f))
 ## [0.12.0](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.12.0) – 2026-11-25
 
 ### 🚀 Features
