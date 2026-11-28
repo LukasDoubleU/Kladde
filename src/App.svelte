@@ -454,8 +454,9 @@
   });
 
   $effect(() => {
+    // The full path, as in Notepad++: several files share a name (config, README.md), and the tab shows only the name.
     const t = workspace.active;
-    const title = t ? `${t.dirty ? "● " : ""}${t.title} – Kladde` : "Kladde";
+    const title = t ? `${t.dirty ? "● " : ""}${t.path ?? t.title} – Kladde` : "Kladde";
     void appWindow.setTitle(title);
   });
 

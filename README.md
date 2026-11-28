@@ -30,7 +30,7 @@ it, but I may decline requests that don't fit how I work, and there is no promis
 
 **Editing**
 - Tabs of single files: open from Explorer, the command line, drag and drop or `Ctrl+O`. A second launch
-  hands its files to the running window.
+  hands its files to the running window. The window title shows the active file's full path, as in Notepad++.
 - Syntax highlighting for ~145 languages, detected by extension, file name and shebang line. Grammars load
   on demand; batch files and logs have built-in highlighters too.
 - Multiple cursors (`Ctrl`+click), column selection (`Alt`+drag), find and replace with regex, go to line, word wrap.
