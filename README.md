@@ -14,8 +14,8 @@
 > tested (unit, Rust and end-to-end tests run on every change), but it is not hand-written: judge it accordingly.
 
 > [!NOTE]
-> **Windows only.** Kladde runs on Windows 10 and 11 (x64) only. There are no macOS or Linux builds and none are
-> planned: it uses Windows APIs directly.
+> **Windows only.** Kladde runs on Windows 10 and 11 (x64) only. There are no macOS or Linux builds: it uses Windows
+> APIs directly.
 
 <p align="center">
   <img src="docs/screenshot.png" alt="Kladde editing a Markdown file in Live Preview, with several other files open in tabs">
