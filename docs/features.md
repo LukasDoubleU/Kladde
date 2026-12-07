@@ -38,6 +38,9 @@ Kladde started as a replacement for the part of Notepad++ that its author uses.
 
 - Tabs of single files: open from Explorer, the command line, drag and drop or `Ctrl+O`. A second launch
   hands its files to the running window. The window title shows the active file's full path, as in Notepad++.
+- An empty new tab shows a quiet hint with the keys for all commands and for opening a file (the keys you have bound,
+  not fixed ones) and says that files can be dropped on the window. It goes away as soon as you type and comes back if
+  you empty the tab again; saved files and the other kinds of tabs never show it.
 - Syntax highlighting for ~145 languages, detected by extension, file name and shebang line. Grammars load
   on demand; batch files and logs have built-in highlighters too.
 - Multiple cursors (`Ctrl`+click), column selection (`Alt`+drag), find and replace with regex, go to line, word wrap.

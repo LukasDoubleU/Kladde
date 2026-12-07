@@ -313,7 +313,7 @@ Key mechanisms:
   shortcut of a Markdown view is taken as the sign. `toggleLivePreview` (`Ctrl+E`) and `togglePreview`
   (`Ctrl+Shift+V`) in a text tab with language `null` (untitled or a file, `languageChosen` or not) call
   `chooseLanguage(tab, "Markdown")` instead of saying that the view is for Markdown only: Live Preview is on (a tab
-  that was not Markdown has no `markdownSource`), the preview follows `markdownPreview` (`Ctrl+Shift+V`: at least side
+  that was not Markdown has no `markdownSource`), the preview follows `markdownPreview` (default `off`; `Ctrl+Shift+V`: at least side
   by side), and a notice offers **Back to Plain Text** (`backToPlainText`: `chooseLanguage(tab, null)` while the tab is
   still Markdown). From then on both keys are the usual toggles. A tab of any other language keeps it and gets the
   old message. No detection while typing: a wrong guess would hide markup under the cursor.
@@ -321,6 +321,14 @@ Key mechanisms:
   (errors 10 s). An `action` `{ label, run }` adds a button (`runNoticeAction` closes the notice, then runs it), keeps the
   notice 8 s and never moves the focus: the button is an ordinary tab stop; the keyboard way to the same decision is
   "Change language mode…".
+- **Empty-tab hint** (`components/EmptyHint.svelte`, issue #40): while the active tab is an untitled text tab whose document
+  is empty and the editor is visible (not "preview only"), `App.svelte` puts an overlay (`.empty-hint`, `pointer-events:
+  none`, `--fg-dim`, UI font) over the editor's share of the row. It is a sibling of the editor host, never inside
+  `.cm-content`, so the text the tests and the user see is untouched. "Empty" is `workspace.cursor.empty`, set by
+  `updateCursor` (so on every document change and tab switch, with a plain boolean: no CodeMirror object is read in a
+  template); typing hides it and emptying the tab brings it back. The keys come from `shortcutLabel("view.commandPalette")`
+  and `shortcutLabel("file.open")`, looked up again when `onBindingsChange` fires (preset, keybindings.json); a command
+  without a key leaves its part out.
 - **Save as** proposes `saveAsName(title, language)` for an untitled tab (`new 1.md`) and the path for a saved one.
   The language is detected again from the chosen path; for a tab that already has it, nothing changes (a Markdown tab
   saved as `.md` keeps its preview state).

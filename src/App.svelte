@@ -12,6 +12,7 @@
   import Dialog from "./components/Dialog.svelte";
   import ImageView from "./components/ImageView.svelte";
   import KeyCapture from "./components/KeyCapture.svelte";
+  import EmptyHint from "./components/EmptyHint.svelte";
   import LargeFileView from "./components/LargeFileView.svelte";
   import LargeMissing from "./components/LargeMissing.svelte";
   import Picker from "./components/Picker.svelte";
@@ -48,6 +49,8 @@
 
   const appWindow = getCurrentWindow();
   const tab = $derived(workspace.active);
+  // The hint over an empty untitled tab (not over saved files, nor where the editor is hidden by the preview).
+  const showHint = $derived(!!tab && tab.kind === "text" && tab.path === null && workspace.cursor.empty && tab.preview !== "only");
   const showPreview = $derived(!!tab && tab.kind === "text" && tab.preview !== "off" && workspace.previewAvailable(tab));
 
   let editorHost: HTMLDivElement;
@@ -580,6 +583,9 @@
       style:flex-basis={showPreview && tab?.preview === "split" ? `${splitRatio * 100}%` : "100%"}
       bind:this={editorHost}
     ></div>
+    {#if showHint}
+      <EmptyHint width={showPreview && tab?.preview === "split" ? `${splitRatio * 100}%` : "100%"} />
+    {/if}
     {#if showPreview && tab}
       {#if tab.preview === "split"}
         <div class="divider" onpointerdown={onDividerDown} role="separator" aria-orientation="vertical"></div>
@@ -661,6 +667,7 @@
     flex: 1;
     display: flex;
     min-height: 0;
+    position: relative;
   }
   .editor {
     min-width: 0;

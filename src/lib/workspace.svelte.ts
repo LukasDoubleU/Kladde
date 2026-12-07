@@ -294,7 +294,7 @@ const PUBLIC_SERVER = "https://api.languagetool.org";
 class Workspace {
   tabs: Tab[] = $state([]);
   activeId: string | null = $state(null);
-  cursor = $state({ line: 1, col: 1, selected: 0, selections: 1, lines: 1 });
+  cursor = $state({ line: 1, col: 1, selected: 0, selections: 1, lines: 1, empty: true });
   largeStatus = $state({ lines: 0, done: false, size: 0 });
   previewHtml = $state("");
   ui = $state({ wordWrap: false, spellCheck: false, grammarCheck: false, zoom: 0 });
@@ -507,6 +507,8 @@ class Workspace {
       selected: state.selection.ranges.reduce((n, r) => n + r.to - r.from, 0),
       selections: state.selection.ranges.length,
       lines: state.doc.lines,
+      // For the hint over an empty untitled tab: a plain flag, so the view never needs reading in a template.
+      empty: state.doc.length === 0,
     };
   }
 

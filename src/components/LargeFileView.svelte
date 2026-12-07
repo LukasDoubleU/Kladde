@@ -257,7 +257,7 @@
   $effect(() => {
     const line = lines[head.line - linesStart];
     const col = Math.min(head.col, line?.text.length ?? head.col);
-    workspace.cursor = { line: head.line + 1, col: col + 1, selected: 0, selections: 1, lines: total };
+    workspace.cursor = { line: head.line + 1, col: col + 1, selected: 0, selections: 1, lines: total, empty: false };
   });
 
   // ---------------------------------------------------------------- editing

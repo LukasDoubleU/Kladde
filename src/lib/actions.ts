@@ -68,6 +68,15 @@ function rebuild() {
   }
   resolved = resolveBindings(entries);
   cancelChord();
+  for (const listener of changeListeners) listener();
+}
+
+const changeListeners = new Set<() => void>();
+
+/** Calls the listener whenever the effective keys change (a preset, keybindings.json, new actions). Returns the unsubscribe. */
+export function onBindingsChange(listener: () => void): () => void {
+  changeListeners.add(listener);
+  return () => void changeListeners.delete(listener);
 }
 
 export function registerActions(list: Action[]) {

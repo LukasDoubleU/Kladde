@@ -60,6 +60,7 @@ Rules:
 | smoke | 9340 |
 | compare | 9371–9373 |
 | format | 9343, 9363–9365 |
+| empty-hint | 9492–9495 (9492 is reused once) |
 | document | 9427–9440, 9445–9447, 9449–9451, 9472 |
 | grammar | 9387–9389 |
 | binary-save | 9413–9419 (one app at a time; every port is reused once or twice) |
@@ -81,7 +82,7 @@ Rules:
 | update | 9349, 9359–9362, 9366–9368, 9394–9396 |
 | `scripts/screenshots.mjs` (not a test) | 9490–9491 |
 
-Free for new files: 9492 and up (9448 and 9482 are free) (9380 and 9390 are taken by hot-exit now).
+Free for new files: 9496 and up (9448 and 9482 are free) (9380 and 9390 are taken by hot-exit now).
 
 ## Environment variables
 
