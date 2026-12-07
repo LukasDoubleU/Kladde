@@ -85,18 +85,22 @@ do not fit how I work, and there is no promise of support. Bug reports are welco
 
 ## Feedback
 
-Bugs and feature requests go to [issues](https://github.com/LukasDoubleU/Kladde/issues); there are forms for both. The
-version number is at the top of the settings page (`Ctrl+Alt+S`). Do not attach files with private content. Security
-problems are reported privately, see [SECURITY.md](SECURITY.md). Requests that do not fit the scope above may be
-declined.
+Bug reports and feature requests are very welcome: open an [issue](https://github.com/LukasDoubleU/Kladde/issues/new/choose),
+there are forms for both. The version number is at the top of the settings page (`Ctrl+Alt+S`). Do not attach files
+with private content. Security problems are reported privately, see [SECURITY.md](SECURITY.md). Requests that do not
+fit the scope above may be declined.
 
 ## Contributing
 
-Commit messages follow [Conventional Commits](https://www.conventionalcommits.org), e.g.
-`feat(preview): render Mermaid diagrams`; `npm install` sets up a commit-msg hook that checks this, and CI checks it
-again. Versions follow [Semantic Versioning](https://semver.org) and are derived from these messages: releases are
-created on demand by the Release workflow, which also writes the [changelog](CHANGELOG.md). The details are in
-[docs/development.md](docs/development.md); [CLAUDE.md](CLAUDE.md) is the short version for coding agents.
+**Pull requests from outside are closed; issues are how you contribute.** Kladde's code is written by AI agents under
+my direction (see the note at the top), and I do not build or run code from people I do not know. So describe the bug
+or the idea in an issue instead of sending a patch: a good report or a well-argued request is the most useful
+contribution, and if it fits, it gets built. A short code snippet in an issue is fine as an illustration.
+
+The repository is still open to read, fork and build under the [MIT license](LICENSE). How Kladde is built, tested
+and released is in [docs/development.md](docs/development.md); [CLAUDE.md](CLAUDE.md) is the short version for coding
+agents. Commits follow [Conventional Commits](https://www.conventionalcommits.org), versions
+[Semantic Versioning](https://semver.org), and the Release workflow writes the [changelog](CHANGELOG.md).
 
 ## Built with
 

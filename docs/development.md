@@ -1,5 +1,10 @@
 # Development
 
+Outside pull requests are closed (the repository only accepts them from collaborators): bug reports and feature
+requests come in as [issues](https://github.com/LukasDoubleU/Kladde/issues/new/choose) and are implemented here.
+Code from outside is read, never checked out, built or run (see [CLAUDE.md](../CLAUDE.md)). This page describes how
+the work is done.
+
 ## Setup
 
 - Windows with Node.js 20+ (24 is used), Rust stable with the MSVC toolchain and the Visual Studio C++ Build Tools
