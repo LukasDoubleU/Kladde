@@ -73,7 +73,8 @@ Kladde started as a replacement for the part of Notepad++ that its author uses.
 
 ## Markdown
 
-- Live preview side by side or full size (`Ctrl+Shift+V`), following the editor as you scroll. Links work in the
+- A preview pane next to the editor or full size (`Ctrl+Shift+V`, off by default: set `markdownPreview` to open Markdown
+  files with it), following the editor as you scroll. Links work in the
   preview and, with `Ctrl`+click, in the editor.
 - **Live Preview** (`Ctrl+E`, or the status bar item): Markdown tabs are edited formatted, like in Obsidian. The text stays
   the raw Markdown that is saved, but headings are sized and colored per level (Catppuccin red, peach, yellow, green, sapphire, lavender), bold, italic, strikethrough and code are styled, links show only
@@ -89,7 +90,7 @@ Kladde started as a replacement for the part of Notepad++ that its author uses.
   colors of the current theme. Both load only when a document uses them and work offline.
 - Paste an image from the clipboard and it is saved next to the file (`assets/` by default) and linked.
 - **Paste Markdown into a new tab** (`Ctrl+N`, `Ctrl+V`) and the tab switches to Markdown by itself: highlighting and the
-  preview as `markdownPreview` says. A notice says so and offers **Keep Plain Text**. Only the first paste into an
+  preview as `markdownPreview` says (none by default). A notice says so and offers **Keep Plain Text**. Only the first paste into an
   empty untitled tab is looked at, and only text that clearly looks like Markdown (headings with text under them, fenced
   code, tables, links and images, lists with other signs, bold) counts; code, JSON, XML, logs, diffs, a plain list of
   bullets and text with a few `#` comments stay Plain Text. A language you picked yourself (also Plain Text), a tab

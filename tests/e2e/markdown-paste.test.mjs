@@ -44,8 +44,11 @@ def parse(path, **kwargs):
         return f.read()
 `;
 
-/** A settings.json in a fresh profile folder. */
-function freshProfile(settings) {
+/**
+ * A settings.json in a fresh profile folder. The tests assume the side-by-side preview unless they say otherwise (the
+ * default is `off`, covered by the test that passes `null`).
+ */
+function freshProfile(settings = { markdownPreview: "split" }) {
   const dir = tempProfile("kladde-mdpaste-run");
   mkdirSync(join(dir, "data"), { recursive: true });
   if (settings) writeFileSync(join(dir, "data", "settings.json"), JSON.stringify(settings));
@@ -129,7 +132,7 @@ test("the first paste of Markdown into an empty untitled tab switches to Markdow
 
     const s = await look(app);
     assert.equal(s.language, "Markdown");
-    assert.equal(s.preview, true, "the preview opens as markdownPreview says (default: side by side)");
+    assert.equal(s.preview, true, "the preview opens as markdownPreview says (split here)");
     assert.equal(s.previewButton, "Preview: side by side");
     assert.equal(s.notice, "Pasted text looks like Markdown: switched to Markdown.");
     assert.equal(s.action, "Keep Plain Text");
@@ -263,8 +266,8 @@ test("a tab the user decided about stays that way after a restart", async () => 
   }
 });
 
-test("with markdownPreview off the tab switches without a preview", async () => {
-  const app = await launch({ port: 9457, profile: freshProfile({ markdownPreview: "off" }) });
+test("by default (markdownPreview off) the tab switches without a preview", async () => {
+  const app = await launch({ port: 9457, profile: freshProfile(null) });
   try {
     await newTab(app);
     await paste(app, README);

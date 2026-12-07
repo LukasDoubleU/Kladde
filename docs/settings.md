@@ -30,7 +30,7 @@ the page shows them. The table lists every setting:
 | `languageToolLanguage` | `auto` | `auto` detects the language, or a code such as `de-DE` or `en-GB` |
 | `languageToolVariants` | `en-US,de-DE` | variants preferred when the language is detected (`en` can be US, UK, …) |
 | `languageToolAllFiles` | `false` | check every text file, not only Markdown and plain text |
-| `markdownPreview` | `split` | how Markdown files open: `split`, `only` or `off` |
+| `markdownPreview` | `off` | how Markdown files open: `off` (Live Preview or source only), `split` (source and preview side by side) or `only`; `Ctrl+Shift+V` changes it per tab |
 | `pasteImageFolder` | `assets` | folder for pasted images, relative to the Markdown file |
 | `largeFileThresholdMB` | `32` | larger files open in the large file view |
 | `keymap` | `default` | base for the keyboard shortcuts: `default`, `notepad++` or `vscode` |

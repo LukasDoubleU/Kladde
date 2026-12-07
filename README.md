@@ -61,7 +61,7 @@ you can also [build it yourself](docs/development.md#setup).
   dropped on the window.
 - Closing the window never asks: all tabs come back at the next start ([hot exit](docs/features.md#files)).
 - In a Markdown file, `Ctrl+E` switches [Live Preview](docs/features.md#markdown) on and off; `Ctrl+Shift+V` shows the
-  side-by-side preview.
+  side-by-side preview (the `markdownPreview` setting opens every Markdown file that way).
 - Coming from Notepad++ or VS Code? Pick its keys with **Choose keyboard shortcut preset…** ([Shortcuts](docs/shortcuts.md)).
 - Kladde checks GitHub for updates in the background and asks before installing one; it can be turned off
   ([Updates](docs/install-and-updates.md#updates)).

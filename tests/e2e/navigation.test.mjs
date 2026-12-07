@@ -24,6 +24,8 @@ const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rec
 async function session({ port, files, active }, body) {
   const dir = tempProfile("kladde-navigation-run");
   const log = join(dir, "urls.log");
+  // The tests below act on the preview pane, which is not open by default.
+  writeFixture(join(dir, "data"), "settings.json", JSON.stringify({ markdownPreview: "split" }));
   const app = await launch({ port, profile: dir, files, env: { KLADDE_OPEN_URL_LOG: log } });
   try {
     await app.waitFor(`document.querySelector('.tab.active .title')?.textContent === ${JSON.stringify(active)}`, 15000);

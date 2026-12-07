@@ -70,6 +70,11 @@ test("choices are what the app accepts", async () => {
   assert.deepEqual(SETTING_META.markdownPreview.control.choices.map((c) => c.value).sort(), ["off", "only", "split"]);
 });
 
+// Live Preview is the main Markdown view; the side-by-side preview is one key away (Ctrl+Shift+V).
+test("Markdown files open without a preview pane by default", () => {
+  assert.equal(defaultSettings.markdownPreview, "off");
+});
+
 test("search finds a setting by label, description, name and section", () => {
   const found = (q) => settingNames().filter((n) => settingMatches(n, q));
   assert.deepEqual(found(""), settingNames());

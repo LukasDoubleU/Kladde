@@ -41,6 +41,8 @@ const SETUP_LINE = 15;
 async function session({ port, files, active }, body) {
   const dir = tempProfile("kladde-links-run");
   const log = join(dir, "urls.log");
+  // Short lines and the preview beside the editor are part of what these tests set up (the default is no preview).
+  writeFixture(join(dir, "data"), "settings.json", JSON.stringify({ markdownPreview: "split" }));
   const app = await launch({ port, profile: dir, files, env: { KLADDE_OPEN_URL_LOG: log } });
   try {
     await app.waitFor(`document.querySelector('.tab.active .title')?.textContent === ${JSON.stringify(active)}`, 15000);

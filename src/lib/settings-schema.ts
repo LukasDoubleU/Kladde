@@ -72,7 +72,7 @@ export const defaultSettings: Settings = {
   languageToolVariants: "en-US,de-DE",
   languageToolAllFiles: false,
   largeFileThresholdMB: 32,
-  markdownPreview: "split",
+  markdownPreview: "off",
   pasteImageFolder: "assets",
   keymap: "default",
   offerDefaultEditor: true,
@@ -207,13 +207,13 @@ export const SETTING_META: Record<keyof Settings, SettingMeta> = {
   markdownPreview: {
     group: "preview",
     label: "Markdown preview",
-    description: "How Markdown files open. Ctrl+Shift+V cycles through the modes per tab.",
+    description: "How Markdown files open. Off shows the editor only (Ctrl+E switches Live Preview on and off). Ctrl+Shift+V cycles through the modes per tab.",
     control: {
       type: "choice",
       choices: [
         { value: "split", label: "Side by side" },
         { value: "only", label: "Preview only" },
-        { value: "off", label: "Source only" },
+        { value: "off", label: "No preview pane" },
       ],
     },
   },

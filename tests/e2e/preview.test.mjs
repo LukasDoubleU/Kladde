@@ -8,6 +8,8 @@ import { launch, removeProfile, tempProfile, writeFixture } from "./kladde.mjs";
 
 const profile = tempProfile("kladde-preview");
 const second = tempProfile("kladde-preview2");
+// The tests look at the preview pane, which is not open by default.
+for (const dir of [profile, second]) writeFixture(join(dir, "data"), "settings.json", JSON.stringify({ markdownPreview: "split" }));
 after(() => Promise.all([removeProfile(profile), removeProfile(second)]));
 
 const DOC = `# Diagrams and math

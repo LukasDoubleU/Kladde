@@ -82,7 +82,7 @@ function contrast(a, b) {
 }
 
 test("settings.json switches flavor and accent; theme.css overrides on top", async () => {
-  const settings = writeFixture(join(profile, "data"), "settings.json", json({ theme: "dark" }));
+  const settings = writeFixture(join(profile, "data"), "settings.json", json({ theme: "dark", markdownPreview: "split" }));
   const doc = writeFixture(profile, "doc.md", DOC);
   const app = await launch({ port: 9348, profile, files: [settings, doc] });
   try {

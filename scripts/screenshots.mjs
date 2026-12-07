@@ -198,7 +198,7 @@ async function main() {
   const profileA = tempProfile("kladde-shots-a");
   const profileB = tempProfile("kladde-shots-b");
   try {
-    // 1. Live Preview with several tabs, and the side-by-side preview. The preview pane is off by default here so
+    // 1. Live Preview with several tabs, and the side-by-side preview. The preview pane is set to off explicitly (the default) so
     // that the first tab is Live Preview alone; the second picture turns it on for another file.
     mkdirSync(join(profileA, "data"), { recursive: true });
     writeFileSync(join(profileA, "data", "settings.json"), JSON.stringify({ markdownPreview: "off" }));
