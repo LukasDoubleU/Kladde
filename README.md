@@ -9,22 +9,50 @@
 </p>
 
 <p align="center">
-  <img src="docs/screenshot.png" alt="Kladde with a Markdown file and its live preview side by side">
+  <img src="docs/screenshot.png" alt="Kladde editing a Markdown file in Live Preview, with several other files open in tabs">
 </p>
 
 *Kladde* is German for a rough-draft notebook.
 
-## Motivation
+## What it is
 
-A text editor, simple yet powerful like Notepad++, without becoming an IDE.
+Kladde is a text editor for Windows that opens quickly, opens anything, and never loses what you typed. It is for the
+files you edit in a plain editor every day: notes, Markdown, logs, configuration, scripts, a bit of code. It
+highlights about 145 languages, handles any encoding and multi-gigabyte logs, and edits Markdown formatted, like in
+Obsidian, while the file stays plain Markdown. It is a single small program (the installer is about 5 MB); closing the
+window never asks, and every tab, saved or not, is there at the next start.
 
-So: single files in tabs, no project tree, no Git, no language servers. It opens anything you throw at it,
-starts in a fraction of a second, and never loses what you typed.
+**It is:** single files in tabs, a command palette for everything, keyboard-driven but fully usable with the mouse,
+safe by default (crash-safe saving, backups of unsaved text, nothing leaves your machine unless you turn it on).
 
-**Opinionated by design.** I build Kladde for my own use, so its features and defaults follow my preferences:
-Windows only, English only, Catppuccin-themed (a pastel color palette), my own choice of keyboard shortcuts, and
-only the features I need. Most of it should work as sensible defaults for others too, and you're welcome to use
-it, but I may decline requests that don't fit how I work, and there is no promise of support.
+**It is not:** an IDE. There is no project tree, no Git integration, no language servers, no autocompletion and no
+plugin system, on purpose. If you want those, you want a different editor.
+
+### Compared with Notepad++
+
+Kladde started as a replacement for the part of Notepad++ that its author uses.
+
+- **The same:** tabs of single files, syntax highlighting by language, multiple cursors and column selection, find and
+  replace with regular expressions, line commands, encodings and line endings, hot exit (unsaved tabs survive closing
+  the window) and a keyboard preset with Notepad++'s keys (`keymap`: `notepad++`).
+- **Different:** Markdown is a first-class citizen (Live Preview, a side-by-side preview with Mermaid diagrams and
+  math); a built-in side-by-side compare; optional grammar and style checking with a LanguageTool that Kladde
+  downloads and runs locally on request; files that are not text open read-only so that `Ctrl+S` cannot damage them; deleting a file only ever moves it to the
+  Recycle Bin; a Word document viewer; multi-GB files open at once; Catppuccin themes with a shortcut editor and a
+  command palette (`Ctrl+Shift+P`) instead of menus.
+- **Missing:** plugins, macros, Find in Files, bookmarks, printing, FTP or other remote files, a second view of the same
+  file, sessions per project, a document map and a function list. Some of these may never come.
+
+![Kladde with a Markdown file and its preview side by side: Mermaid diagram, math and task list](docs/screenshot-preview.png)
+
+### Opinionated by design
+
+I build Kladde for my own use, so its features and defaults follow my preferences: Windows only, English only,
+Catppuccin-themed (a pastel color palette), my own choice of keyboard shortcuts, and only the features I need. That
+keeps it small and consistent, and most of it should work as sensible defaults for others too: the keyboard presets,
+the themes and `settings.json` cover the common differences. You are welcome to use it, but I may decline requests that
+do not fit how I work, and there is no promise of support. Bug reports are welcome, see
+[Feedback](#feedback).
 
 ## Features
 
@@ -57,6 +85,8 @@ it, but I may decline requests that don't fit how I work, and there is no promis
   inline view with the removed lines above the added ones.
 - When a file with unsaved changes also changed on disk, the banner offers **Compare**.
 - Compare tabs are snapshots and read-only; they are not restored after a restart.
+
+![Compare of two versions of a script, changed lines and words marked](docs/screenshot-compare.png)
 
 **Markdown**
 - Live preview side by side or full size (`Ctrl+Shift+V`), following the editor as you scroll. Links work in the
@@ -156,7 +186,7 @@ it, but I may decline requests that don't fit how I work, and there is no promis
 
 Download the latest version from [Releases](https://github.com/LukasDoubleU/Kladde/releases): the installer
 (`…_x64-setup.exe`, installs for the current user without admin rights) or the portable `…_x64_portable.exe`.
-Kladde needs Windows 10 or 11 with WebView2, which ships with Windows 11. The files are not code-signed yet,
+Kladde needs 64-bit Windows 10 or 11 with WebView2, which ships with Windows 11. The files are not code-signed yet,
 so SmartScreen may ask for confirmation on the first start. You can also [build it yourself](#building).
 
 ### Updates
@@ -408,6 +438,13 @@ npm run tauri build   # release build and installer
 npm run check         # type-check the frontend
 cd src-tauri && cargo test
 ```
+
+## Feedback
+
+Bugs and feature requests go to [issues](https://github.com/LukasDoubleU/Kladde/issues); there are forms for both. The
+version number is at the top of the settings page (`Ctrl+Alt+S`). Do not attach files with private content. Security
+problems are reported privately, see [SECURITY.md](SECURITY.md). Requests that do not fit the scope above may be
+declined.
 
 ## Contributing
 

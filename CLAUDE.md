@@ -37,7 +37,7 @@ anything employer-related out of code, commits, issues, release notes and docs.
   `components/LargeFileView.svelte`, `lib/large-edit.ts` (pure helpers, unit-tested). Read-only document viewer (Word
   files, tab kind `document`): `components/DocumentView.svelte`, `lib/documents.ts`, `lib/css-scan.ts`,
   `lib/document-clean.ts`.
-- `tests/unit/`, `tests/e2e/` (harness `kladde.mjs`), `scripts/` (commit check, version, update manifest),
+- `tests/unit/`, `tests/e2e/` (harness `kladde.mjs`), `scripts/` (commit check, version, update manifest, `screenshots.mjs` for the README pictures),
   `.github/workflows/` (`ci.yml`, `release.yml`), `cliff.toml` (changelog/versions), `docs/`.
 
 ## Commands
