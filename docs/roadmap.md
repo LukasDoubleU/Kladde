@@ -57,4 +57,19 @@ copy of the signed `kladde.exe`). The updater's minisign `.sig` must be created 
 - **Updates:** pre-releases are never offered (`releases/latest`); v0.1.0 has no updater.
 - **Data loss:** "Restore an older backup" only exists for tabs that still have a backup (saved or closed tabs have
   their backups deleted); versions are at least five minutes apart.
+- **File handling (#35, checked):** what is left after the robustness pass:
+  - Mixed line endings are normalized to the dominant one when an edited tab is saved (the editor has `\n` only);
+    the page says so on opening. Keeping each line's ending would need a per-line record next to the document.
+  - A file with the read-only attribute opens editable and only the save says that it is read-only (with Save As as
+    the way out); there is no read-only marker on the tab and no "clear the attribute and save".
+  - A session that names a file on a server that does not answer delays the start by about 20 s (the first lookup
+    of an unreachable server; later ones fail at once), because `restoreSession` waits for every tab before the window
+    shows. A clean tab whose file is unreachable at the start is dropped (its file is not lost, the tab is).
+  - A share that disappears looks like a deleted file to the change check ("deleted or moved", the tab turns dirty):
+    safe, but not the right words.
+  - Cloud placeholders (OneDrive files on demand) are not tested: reading one downloads it (now on the blocking
+    pool, so the window stays responsive), an offline one fails with the provider's error.
+  - File names that are not valid UTF-16 (lone surrogates) cannot reach Kladde: paths cross the IPC as strings.
+  - The large viewer's other commands (`large_lines`, `large_refresh`, search) still run on the async workers; a
+    large file on a share that stops answering could still hold them.
 - **Spell checking** uses WebView2's dictionaries (Windows languages); there is no language choice in Kladde.

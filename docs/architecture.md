@@ -40,6 +40,13 @@ Key mechanisms:
   encoding are an error, never silently replaced. This round trip is not the identity for files that are not text:
   CR bytes not followed by LF become LF, invalid sequences become U+FFFD. `binary` (a NUL byte anywhere in the file,
   except in UTF-16) and `lossy` are how the page learns to protect such files (see "Files that are not text").
+  `lossy` is also set when a legacy encoding does not give back the file's bytes when the decoded text is encoded
+  again (`round_trips`: Shift_JIS and Big5 decode several sequences to one character), so an edited save cannot change
+  bytes nobody touched. UTF-16 without a BOM is detected (`utf16_without_bom`: zero bytes almost only in one column,
+  no decoding error, no control characters but tab, line breaks, form feed and escape) and saved without one;
+  otherwise it would open as binary. `mixedEol` says that the file has more than one kind of line ending: the page
+  tells the user on opening, because a save of edits writes the dominant one (`eol`) everywhere (an unchanged tab
+  writes nothing).
   The large viewer reports both for the first megabyte it reads anyway (`files::sniff_flags`, a streaming
   decode so a character cut by the end of the sample is not counted).
 - **Crash-safe saving (`write_safely`, `files::swap_in`):** write a temporary `.<name>.kladde-save` next to the file,
@@ -51,9 +58,36 @@ Key mechanisms:
   is removed before). Errors keep the user's content: `ERROR_UNABLE_TO_REMOVE_REPLACED` (1175) and
   `ERROR_UNABLE_TO_MOVE_REPLACEMENT` (1176, with a backup name) leave both files under their names;
   `ERROR_UNABLE_TO_MOVE_REPLACEMENT_2` (1177) leaves the old file under the backup name, which `swap_in` renames back.
-  After a failed swap `write_safely` writes the bytes in place (the old last resort, which gives up atomicity and
-  metadata); so it does where no temp file can be created. The large save renames the finished temporary file over
-  the target instead (it cannot write in place, see below).
+  After a failed swap `write_safely` writes the bytes in place (the last resort, which gives up atomicity and
+  metadata); so it does where no temporary file can be created (a folder that allows changing files but not creating
+  them). It never writes in place after the temporary file could not be *written* (a full disk, a quota, a network
+  error): that would most likely fail the same way half way through the user's file, so the save fails and the
+  original stays (issue #35; it used to truncate the original and then run out of space). The in-place write
+  (`write_in_place`) opens without truncating (which also works for hidden and system files), grows the file to its
+  new size before the first byte is written (a full disk fails there, before anything is overwritten), writes and
+  cuts. Before any of this, `check_writable` opens the target for writing (sharing everything) and fails the save
+  when that fails: the read-only attribute and an ACL that denies writing (the swap only needs the right to delete,
+  so it would have replaced such a file), and a file that another program holds without sharing write access (Word,
+  Excel). The large save does the same check after its temporary file is written. The large save renames the
+  finished temporary file over the target instead (it cannot write in place, see below). Errors of reading and
+  saving are explained (`describe_read_error`, `describe_write_error`: read-only attribute, no permission, another
+  program holds the file, not enough space, write-protected drive, network location not reachable), followed by the
+  system's message; the tab stays unsaved, so nothing is lost. A test hook simulates a full disk
+  (`KLADDE_TEST_DISK_FREE`, isolated profile only; `write_safely_with` in the Rust tests).
+- **Paths reach the file system as they read (`files::fs_path`):** every command that takes a user's path (read,
+  write, stat, the large viewer, documents, finishing killed saves) turns an absolute `X:\…` or `\\server\share\…`
+  path into its `\\?\` form, with `.` and `..` resolved by hand. Win32 path parsing would drop a trailing dot or
+  space (`notes.` opened `notes`, and a save wrote that other file) and turn `nul` into the device (a save
+  "succeeded" into nothing); it also lifts the 260-character limit for raw API calls (`ReplaceFileW`). Command line
+  paths that are already absolute are kept as they are (`std::path::absolute` would drop the dot). The page keeps
+  the path as the user sees it. What the shell parses itself cannot get the `\\?\` form: the Recycle Bin refuses
+  such names (`files::win32_renames`).
+- **Blocking file I/O runs on the blocking pool (`lib.rs`, `blocking`):** reading, writing and stat of a user's file
+  (and opening a large one) may take 20 s on a network share whose server is gone (measured: 21 s for the first
+  lookup, then Windows answers at once for a while) or download a cloud file first. On the async runtime's worker
+  threads (one per core) a few of those starved every other command, the backup and session writes of hot exit
+  included; on the blocking pool they only wait themselves. `KLADDE_STAT_DELAY_MS` (isolated profile only) makes
+  every change check hang, which `tests/e2e/robustness.test.mjs` uses to prove it.
 - **Finishing a killed save (`files::finish_interrupted_save`, command `finish_interrupted_saves`):** at the start,
   `restoreSession` calls it for every path of the session before any tab is restored, so a text or large tab finds its
   file. For one path (a symlink is followed to its target, also when that is missing): the file is there and
@@ -344,7 +378,15 @@ Key mechanisms:
   Save, Save as, find, the line commands, go to line, "Open in editor" and Recycle are disabled for such a tab
   (`largeTab()` in `App.svelte`, `canRecycle`), and Save all skips it (it has a `journal`).
 - External changes are checked on window focus and every 2 s for the active tab while focused: unmodified text tabs
-  reload silently, dirty ones get a banner (Reload / Compare / Keep my version), large tabs follow growth. A dirty
+  reload silently, dirty ones get a banner (Reload / Compare / Keep my version), large tabs follow growth. One check
+  runs at a time (a full check asked for meanwhile runs after it): on a share that does not answer, a stat takes
+  20 s. **Keep my version** holds for the state of the file it was chosen for (`rt.diskIgnored`, mtime and size, as
+  for large tabs); a newer change shows the banner again. An automatic reload that fails (another program holds
+  the file) is retried with every check, and its error is shown once. **Saving does not overwrite a change on disk
+  unasked** (`confirmOverwrite`): when the file's mtime differs from the tab's and the user has not kept their
+  version for that state, Save asks (Save anyway / Compare / Cancel, Cancel the default). Without it, Save all
+  (background tabs are only checked on focus) or a quick Ctrl+S replaced what another program wrote. Save As always
+  writes. A dirty
   large tab is never followed or reloaded silently (see "Editing large files"): the banner offers Reload (which
   asks first) and Keep my version.
 
@@ -383,6 +425,8 @@ the command is neither in the palette nor bound.
   `recycle_restore`, reopens the path with `openPath` and moves the new tab to the old index (clamped), activating it.
   The external-change watcher cannot show "deleted or moved" for the tab: it is removed in the same turn in which the
   move returns.
+- **Names the shell would misread are refused:** a trailing dot or space or a device name (`files::win32_renames`)
+  would make the shell, which parses the path the Win32 way, recycle another file (`notes.` is `notes`).
 - **Rust (`recycle.rs`), never permanent.** The shell has no "recycle or fail": with `FOF_NOCONFIRMATION` (needed, or
   Windows asks) a file that cannot go to the bin (a network share, a drive without one, too big for it) is deleted for
   good. Three layers keep that from happening, each enough on its own for what it knows:
@@ -802,6 +846,12 @@ nothing is read or loaded at startup.
   the installed version (that is how the NSIS installer lays it out) and can update in place (passive mode, the
   installer relaunches Kladde); otherwise it is portable and gets a "Download" button. The session is saved before
   installing.
+- **Without WebView2** (`webview2_available` in `lib.rs`): the window cannot be created, and Tauri's error ended the
+  process without a word (a release build has no console), so the portable exe seemed to do nothing. Kladde checks
+  `tauri::webview_version()` before anything starts and shows a message box that names the WebView2 Runtime and
+  offers to open Microsoft's download page; an isolated profile writes the message to stderr instead and exits with
+  code 1 (`robustness.test.mjs` points `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` at an empty folder). The installer
+  installs WebView2 itself (Tauri's default bootstrapper); Windows 11 ships it.
 
 ## Bundle and size policy
 

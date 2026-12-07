@@ -6,7 +6,7 @@
 |---|---|---|
 | `npm run check` | svelte-check (types of all `.ts`/`.svelte`) | — |
 | `npm run test:unit` | Node's test runner on `tests/unit/*.test.mjs`: formatters, keys/presets, the Markdown detector for pasted text (corpus of positives and negatives) and the Save As file name, grammar text side, themes, settings metadata, update manifest, last-check time format, link finding and heading anchors, the pure part of Live Preview (hidden, styled and drawn ranges for a Markdown document, by cursor, selection and visible range; which text is a formula or a diagram block, checked against markdown-it), strikethrough with one or two tildes in both Markdown parsers, the CSP and the asset scope in `tauri.conf.json`, the document viewer's pure parts (container signatures, zoom and fit, the frame's policy, sandbox and starting document, the copies of keyboard, wheel and mouse events, the CSS scan for addresses in declarations, escapes included) | — |
-| `cd src-tauri && cargo test` | the Recycle Bin module (the test hooks' gating, which locations can have a bin, the test folder's recycle and restore, nothing overwritten, the bin's metadata cleanup), file I/O and encodings (binary and lossy flags), safe saving (the leftovers of a killed save in each state, a failed swap, a symlink; a writer killed 60 times inside `write_safely` must leave a complete old or new file after `finish_interrupted_save`, with no `.kladde-old`), atomic writes of Kladde's own files (a writer killed 30 times must leave the old or the new file), large viewer (index, search, piece table, editing, streaming save, journal), LanguageTool client (local socket), local LanguageTool (hash check, download, atomic install, version cleanup, routing, idle stop, start/stop/crash of a stand-in process, job object), registry code (throwaway key), updater helpers, the URL classification of the navigation guard and the frame guard's decision (`about:srcdoc` only), the isolated-profile check of the document cleaner hook, the size limit of the document reader | Rust |
+| `cd src-tauri && cargo test` | the Recycle Bin module (the test hooks' gating, which locations can have a bin, the test folder's recycle and restore, nothing overwritten, the bin's metadata cleanup), file I/O and encodings (binary and lossy flags), safe saving (the leftovers of a killed save in each state, a failed swap, a symlink; a writer killed 60 times inside `write_safely` must leave a complete old or new file after `finish_interrupted_save`, with no `.kladde-old`), what a save refuses and how it says so (the read-only attribute, an ACL that denies writing, a file held like Word holds it, a full disk through `write_safely_with`: the original intact, no leftovers; a folder that only allows changing files is saved in place with hidden and system kept), paths that reach the file system as they read (`fs_path`: trailing dot and space, `nul`, `con.txt`; long paths with Unicode and emoji; `\\localhost\C$` when the admin share is there), BOM-less UTF-16, BOMs kept, mixed line endings, legacy encodings that do not round-trip (lossy) and random bytes that open editable saving unchanged, atomic writes of Kladde's own files (a writer killed 30 times must leave the old or the new file), large viewer (index, search, piece table, editing, streaming save, journal), LanguageTool client (local socket), local LanguageTool (hash check, download, atomic install, version cleanup, routing, idle stop, start/stop/crash of a stand-in process, job object), registry code (throwaway key), updater helpers, the URL classification of the navigation guard and the frame guard's decision (`about:srcdoc` only), the isolated-profile check of the document cleaner hook, the size limit of the document reader | Rust |
 | `npm run test:e2e` | the real app through the DevTools protocol: `tests/e2e/*.test.mjs` | `npx tauri build --debug --no-bundle` first |
 
 Run all four before merging anything. For e2e prefer `node --test --test-concurrency=1 "tests/e2e/*.test.mjs"`:
@@ -75,12 +75,13 @@ Rules:
 | large | 9345, 9391–9393, 9397–9399, 9459–9460, 9473–9477 (the editing tests reuse earlier ports one app at a time) |
 | preview | 9346, 9376 |
 | recycle | 9461–9467 (one app at a time; 9461–9463 are reused) |
+| robustness | 9483–9489 (the WebView2 test starts no DevTools port) |
 | settings | 9352–9353 |
 | theme | 9348, 9381–9383 |
 | update | 9349, 9359–9362, 9366–9368, 9394–9396 |
 | `scripts/screenshots.mjs` (not a test) | 9490–9491 |
 
-Free for new files: 9482–9489 and 9492 and up (9448 is free) (9380 and 9390 are taken by hot-exit now).
+Free for new files: 9492 and up (9448 and 9482 are free) (9380 and 9390 are taken by hot-exit now).
 
 ## Environment variables
 
@@ -101,6 +102,8 @@ Free for new files: 9482–9489 and 9492 and up (9448 is free) (9380 and 9390 ar
 | `KLADDE_DOCUMENT_NO_CLEAN` | `1` makes the document viewer skip its cleaning of the rendered document (isolated profile only; any other value or a normal profile is ignored), so a test can prove that the viewer's frame alone keeps a document from the network |
 | `KLADDE_RECYCLE_DIR` | Folder that receives the files "Move to Recycle Bin" moves, instead of the real Recycle Bin (isolated profile only; an isolated profile without it refuses to recycle, so a test can never reach the real bin). The harness sets it to `<profile>/recycle` for every app. Restore moves the file back out of it |
 | `KLADDE_RECYCLE_REFUSE` | `1` makes every recycle fail like a location without a Recycle Bin (isolated profile only) |
+| `KLADDE_TEST_DISK_FREE` | Bytes of free space that saving a user's file sees (isolated profile only): the temporary file fails like on a full disk after that many bytes, writing in place cannot grow the file by more |
+| `KLADDE_STAT_DELAY_MS` | Waits this many ms in every change check of the open tabs (`stat_files`, isolated profile only), like a network share whose server is gone |
 | `KLADDE_E2E_START_TIMEOUT` | Harness: how long to wait for the app to come up (ms, default 20000; CI uses 90000) |
 
 ## Pitfalls we hit (and how the harness handles them)
@@ -246,6 +249,16 @@ Free for new files: 9482–9489 and 9492 and up (9448 is free) (9380 and 9390 ar
   the new text and both leftovers are gone; a second one has only the `.kladde-old` (put back) and a lone
   `.kladde-save` of another missing file (left alone). The window focus check that retries a missing tab is not
   tested: test windows never take focus.
+
+- **File handling (`robustness.test.mjs`, issue #35):** a read-only file (`chmodSync(…, 0o444)` sets the attribute),
+  a full disk (`KLADDE_TEST_DISK_FREE`), a file held like Word holds it (a hidden PowerShell child opens it with
+  reading shared and prints `held`) each fail the save with their notice, leave the file as it was and keep the tab
+  unsaved; the full-disk one also kills and restores. A change on disk is made with `utimesSync` into the future, so
+  the mtime surely differs. The slow-share test invokes `stat_files` 24 times through `__TAURI_INTERNALS__` with
+  `KLADDE_STAT_DELAY_MS` and expects a backup of new text within seconds (it fails when `stat_files` runs on the async
+  workers). Names with a trailing dot and `nul` are made and deleted through `\\?\` paths (Node's recursive delete
+  cannot reach them). The WebView2 test starts `kladde.exe` itself with `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` set to an
+  empty folder (the harness drops `WEBVIEW2_*` variables) and expects exit code 1 and the message on stderr.
 
 ## Known flakiness
 
