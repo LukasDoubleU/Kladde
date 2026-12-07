@@ -41,8 +41,10 @@
     <a href="https://github.com/LukasDoubleU/Kladde/releases">All versions</a>
   </p>
 
-  <img class="shot" src="screenshot.png" width="2400" height="1500"
+  <a class="zoom" href="screenshot.png">
+    <img class="shot" src="screenshot.png" width="2400" height="1500"
        alt="Kladde editing a Markdown file in Live Preview, with several other files open in tabs">
+  </a>
 </header>
 
 <main>
@@ -89,13 +91,17 @@
 
   <section class="shots">
     <figure>
-      <img src="screenshot-preview.png" width="2400" height="1500" loading="lazy"
+      <a class="zoom" href="screenshot-preview.png">
+        <img src="screenshot-preview.png" width="2400" height="1500" loading="lazy"
            alt="A Markdown file and its preview side by side, with a Mermaid diagram, math and a task list">
+      </a>
       <figcaption>Source and preview side by side: diagrams, math, task lists.</figcaption>
     </figure>
     <figure>
-      <img src="screenshot-compare.png" width="2400" height="1500" loading="lazy"
+      <a class="zoom" href="screenshot-compare.png">
+        <img src="screenshot-compare.png" width="2400" height="1500" loading="lazy"
            alt="Two versions of a script compared, with changed lines and words marked">
+      </a>
       <figcaption>Compare two tabs, or a tab with its file on disk or the clipboard.</figcaption>
     </figure>
   </section>
@@ -151,6 +157,23 @@
     This page sets no cookies and loads nothing from other sites.
   </p>
 </footer>
+
+<dialog id="lightbox" aria-label="Screenshot, enlarged"><img alt=""></dialog>
+<script>
+  // Screenshots open enlarged on top of the page; without scripts the links open the picture itself.
+  const box = document.getElementById("lightbox");
+  for (const link of document.querySelectorAll("a.zoom")) {
+    link.addEventListener("click", (e) => {
+      if (e.ctrlKey || e.shiftKey || e.metaKey || !box.showModal) return;
+      e.preventDefault();
+      const img = box.querySelector("img");
+      img.src = link.href;
+      img.alt = link.querySelector("img").alt;
+      box.showModal();
+    });
+  }
+  box.addEventListener("click", () => box.close());
+</script>
 
 </body>
 </html>
