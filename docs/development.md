@@ -63,6 +63,16 @@ committing them: they are public. It uses DevTools ports 9490 and 9491.
      `…-setup.exe.sig` and `latest.json` (`scripts/make-update-manifest.mjs`);
   5. writes `CHANGELOG.md` and the release notes (git-cliff + `.github/release-footer.md`);
   6. commits `chore(release): vX.Y.Z` as github-actions[bot], tags, pushes to `main` and publishes the release.
+- Before anything is committed or published, `scripts/check-installer.ps1` installs the built setup silently (`/S`, as
+  winget does) on the runner, checks the exe, the uninstaller and the per-user Apps & features entry (key `Kladde`), that
+  nothing started, then uninstalls silently and checks that everything is gone. It refuses to run outside GitHub Actions
+  (it would replace the developer's own installed copy). `installer.yml` runs it on a debug build in pull requests that
+  touch the installer (`tauri.conf.json`, `src-tauri/windows/`, the script).
+- **winget:** after a published, non-prerelease release the `winget` job (`winget.yml`, komac) opens the pull request
+  that adds the version to microsoft/winget-pkgs. It needs the repository secret `WINGET_TOKEN`: a classic personal
+  access token with the scope `public_repo` of an account that owns a fork of `microsoft/winget-pkgs`; without the
+  secret, or while the package is not in winget-pkgs yet, it skips with a notice. The first version is submitted by
+  hand from `packaging/winget/`, which also explains the manifest fields and the token in detail.
 - When the workflow itself changed, run a **dry run** first: it does everything except commit/tag/publish and
   uploads the files and notes as an artifact.
 - Don't push to `main` while a release runs: the release commit and tag are pushed atomically at the end and are
