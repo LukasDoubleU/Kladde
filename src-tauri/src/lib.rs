@@ -754,6 +754,55 @@ fn show_window(window: tauri::WebviewWindow) -> Result<(), String> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// Where to get the WebView2 runtime (Microsoft's page with the Evergreen installers).
+const WEBVIEW2_DOWNLOAD: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
+
+fn missing_webview2_message(error: &str) -> String {
+    format!(
+        "Kladde needs the Microsoft Edge WebView2 Runtime, which is not installed on this computer or cannot be \
+         started ({error}).\n\nInstall the Evergreen WebView2 Runtime from Microsoft ({WEBVIEW2_DOWNLOAD}) and start \
+         Kladde again. Windows 11 and up-to-date Windows 10 have it already; the Kladde installer installs it too.\n\n\
+         Open the download page now?"
+    )
+}
+
+/// Without WebView2 the window cannot be created, and Tauri's error would end the process without a word (a
+/// release build has no console): the portable exe just did nothing. Checked before anything starts; the user
+/// gets a message and the offer to open the download page. An isolated profile (tests) only writes to stderr,
+/// so no dialog ever shows up on the desktop. Returns false when Kladde cannot run.
+fn webview2_available() -> bool {
+    let Err(error) = tauri::webview_version() else { return true };
+    let message = missing_webview2_message(&error.to_string());
+    eprintln!("{message}");
+    if session::isolated_profile().is_some() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONERROR, MB_YESNO};
+        let wide = |s: &str| std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+        let (text, caption) = (wide(&message), wide("Kladde"));
+        // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
+        let answer = unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_YESNO | MB_ICONERROR) };
+        if answer == IDYES {
+            let (verb, url) = (wide("open"), wide(WEBVIEW2_DOWNLOAD));
+            // SAFETY: as above.
+            unsafe {
+                windows_sys::Win32::UI::Shell::ShellExecuteW(
+                    std::ptr::null_mut(),
+                    verb.as_ptr(),
+                    url.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    1,
+                );
+            }
+        }
+    }
+    false
+}
+
 pub fn run() {
     // The NSIS uninstaller runs this to remove the file associations before it deletes the exe. Handled
     // before anything else so a running instance (single-instance plugin) does not swallow it.
@@ -764,6 +813,9 @@ pub fn run() {
             integration::notify_shell();
         }
         return;
+    }
+    if !webview2_available() {
+        std::process::exit(1);
     }
     let mut builder = tauri::Builder::default();
     // An isolated profile (KLADDE_DATA_DIR) runs as its own instance, e.g. next to the normal one in tests.
