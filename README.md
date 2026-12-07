@@ -108,6 +108,11 @@ and released is in [docs/development.md](docs/development.md); [CLAUDE.md](CLAUD
 agents. Commits follow [Conventional Commits](https://www.conventionalcommits.org), versions
 [Semantic Versioning](https://semver.org), and the Release workflow writes the [changelog](CHANGELOG.md).
 
+## Privacy
+
+Kladde collects no data; what it contacts and when, and how to turn that off, is in the
+[privacy policy](docs/privacy.md).
+
 ## Built with
 
 [Tauri 2](https://v2.tauri.app) (Rust core), [CodeMirror 6](https://codemirror.net) and [Svelte 5](https://svelte.dev);

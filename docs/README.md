@@ -11,6 +11,7 @@ Back to the [project page](../README.md).
 | [Shortcuts](shortcuts.md) | The default keys, the Notepad++ and VS Code presets, chords, changing shortcuts |
 | [Settings](settings.md) | The settings page, `settings.json` with every setting, themes and the theming variables |
 | [Grammar checking](grammar.md) | Optional grammar, style and spelling checks with LanguageTool: local, public API or your own server |
+| [Privacy](privacy.md) | What Kladde contacts and when, what is sent, and how to turn it off |
 
 ## Developing Kladde
 

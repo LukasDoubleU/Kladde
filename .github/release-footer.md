@@ -12,3 +12,5 @@
 
 Kladde needs Windows 10 or 11 with WebView2, which ships with Windows 11. The files are not code-signed yet, so
 Windows SmartScreen may ask for confirmation on the first start.
+
+[Privacy policy](https://github.com/LukasDoubleU/Kladde/blob/main/docs/privacy.md)
