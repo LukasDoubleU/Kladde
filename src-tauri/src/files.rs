@@ -26,6 +26,9 @@ pub struct FileContent {
     pub binary: bool,
     /// Decoding hit malformed sequences that were replaced with U+FFFD.
     pub lossy: bool,
+    /// The file has more than one kind of line ending; the editor has `\n` only, so a save of edits writes `eol`
+    /// everywhere.
+    pub mixed_eol: bool,
 }
 
 #[derive(Serialize)]
@@ -120,8 +123,12 @@ pub fn sniff_bom(bytes: &[u8]) -> Option<(&'static Encoding, usize)> {
     Encoding::for_bom(bytes)
 }
 
-/// Guesses the encoding of BOM-less bytes: UTF-8 if valid, otherwise chardetng's best guess.
+/// Guesses the encoding of BOM-less bytes: UTF-16 if the bytes look like it (`utf16_without_bom`), UTF-8 if
+/// valid, otherwise chardetng's best guess.
 pub fn guess_encoding(sample: &[u8], is_complete: bool) -> &'static Encoding {
+    if let Some(utf16) = utf16_without_bom(sample, is_complete) {
+        return utf16;
+    }
     match std::str::from_utf8(sample) {
         Ok(_) => UTF_8,
         // A sample cut in the middle of a multi-byte sequence is still UTF-8.
@@ -134,11 +141,60 @@ pub fn guess_encoding(sample: &[u8], is_complete: bool) -> &'static Encoding {
     }
 }
 
+/// UTF-16 without a byte order mark, as some Windows tools write it. Mostly Latin text then has a zero byte in
+/// every other place (the odd ones for little endian), which as UTF-8 would be NUL characters, and the file
+/// would open as binary. Taken as UTF-16 only when the zeros are in one column almost exclusively, the sample
+/// decodes without a single error and the text has no control characters but tab, line breaks, form feed and
+/// escape: binary data with many zeros does not get that far, and text in a script without zero bytes (most of
+/// CJK) stays undetected, where the binary and lossy protection applies as before.
+fn utf16_without_bom(sample: &[u8], is_complete: bool) -> Option<&'static Encoding> {
+    let pairs = sample.len() / 2;
+    if pairs < 2 || (is_complete && sample.len() % 2 != 0) {
+        return None;
+    }
+    let (mut even, mut odd) = (0usize, 0usize);
+    for pair in sample.chunks_exact(2) {
+        even += usize::from(pair[0] == 0);
+        odd += usize::from(pair[1] == 0);
+    }
+    let encoding = if odd * 10 >= pairs * 4 && even * 50 <= pairs {
+        UTF_16LE
+    } else if even * 10 >= pairs * 4 && odd * 50 <= pairs {
+        UTF_16BE
+    } else {
+        return None;
+    };
+    let mut decoder = encoding.new_decoder_without_bom_handling();
+    let mut text = String::with_capacity(decoder.max_utf8_buffer_length_without_replacement(sample.len())?);
+    let (result, _) = decoder.decode_to_string_without_replacement(&sample[..pairs * 2], &mut text, is_complete);
+    if matches!(result, encoding_rs::DecoderResult::Malformed(..)) {
+        return None;
+    }
+    let controls = text.chars().any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0C' | '\x1B' | '\u{85}'));
+    (!controls).then_some(encoding)
+}
+
+/// Whether saving the decoded text of a legacy (single- or multi-byte) encoding gives back the same bytes. Some
+/// do not: Shift_JIS, Big5 and others decode several byte sequences to the same character, and encoding writes
+/// one of them, so a save would change bytes the user never touched. Such a file is treated like a lossy one.
+fn round_trips(body: &[u8], decoded: &str, encoding: &'static Encoding) -> bool {
+    if encoding == UTF_8 || encoding == UTF_16LE || encoding == UTF_16BE {
+        return true;
+    }
+    let (encoded, _, unmappable) = encoding.encode(decoded);
+    !unmappable && encoded.as_ref() == body
+}
+
 pub fn encoding_by_label(label: &str) -> Result<&'static Encoding, String> {
     Encoding::for_label(label.trim().as_bytes()).ok_or_else(|| format!("Unknown encoding: {label}"))
 }
 
 pub fn detect_eol(text: &str) -> &'static str {
+    eol_counts(text).0
+}
+
+/// The dominant line ending of the start of `text` and whether there is more than one kind.
+fn eol_counts(text: &str) -> (&'static str, bool) {
     let sample = &text.as_bytes()[..text.len().min(SNIFF_LEN)];
     let (mut crlf, mut lf, mut cr) = (0usize, 0usize, 0usize);
     let mut i = 0;
@@ -154,7 +210,8 @@ pub fn detect_eol(text: &str) -> &'static str {
         }
         i += 1;
     }
-    if crlf == 0 && lf == 0 && cr == 0 {
+    let mixed = [crlf, lf, cr].iter().filter(|&&n| n > 0).count() > 1;
+    let eol = if crlf == 0 && lf == 0 && cr == 0 {
         // No line breaks at all: use the platform default for new lines.
         "CRLF"
     } else if crlf >= lf && crlf >= cr {
@@ -163,7 +220,8 @@ pub fn detect_eol(text: &str) -> &'static str {
         "LF"
     } else {
         "CR"
-    }
+    };
+    (eol, mixed)
 }
 
 pub fn read(path: &Path, forced_encoding: Option<&str>) -> Result<FileContent, String> {
@@ -192,8 +250,9 @@ pub fn read(path: &Path, forced_encoding: Option<&str>) -> Result<FileContent, S
     // that saving the decoded text could change bytes.
     let binary = !is_utf16 && memchr::memchr(0, body).is_some();
     let (decoded, lossy) = encoding.decode_without_bom_handling(body);
+    let lossy = lossy || !round_trips(body, &decoded, encoding);
 
-    let eol = detect_eol(&decoded);
+    let (eol, mixed_eol) = eol_counts(&decoded);
     let text = if decoded.contains('\r') {
         decoded.replace("\r\n", "\n").replace('\r', "\n")
     } else {
@@ -209,6 +268,7 @@ pub fn read(path: &Path, forced_encoding: Option<&str>) -> Result<FileContent, S
         size: meta.len(),
         binary,
         lossy,
+        mixed_eol,
     })
 }
 
@@ -766,6 +826,114 @@ mod tests {
         assert!(!content.binary);
         write(&path, &content.text, &content.encoding, content.bom, &content.eol).unwrap();
         assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    fn utf16(text: &str, little_endian: bool) -> Vec<u8> {
+        text.encode_utf16().flat_map(|u| if little_endian { u.to_le_bytes() } else { u.to_be_bytes() }).collect()
+    }
+
+    #[test]
+    fn utf16_without_bom_is_detected_and_saved_without_one() {
+        for (le, name) in [(true, "UTF-16LE"), (false, "UTF-16BE")] {
+            let bytes = utf16("Hello\r\nWörld, ça va? €\r\n\tend", le);
+            let path = temp_file(&format!("utf16-no-bom-{name}.txt"), &bytes);
+            let content = read(&path, None).unwrap();
+            assert_eq!(content.encoding, name);
+            assert!(!content.bom && !content.binary && !content.lossy);
+            assert_eq!(content.text, "Hello\nWörld, ça va? €\n\tend");
+            assert_eq!(content.eol, "CRLF");
+            write(&path, &content.text, &content.encoding, content.bom, &content.eol).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn binary_data_with_zero_columns_is_not_taken_for_utf16() {
+        // Little-endian 16-bit numbers: a zero in every other byte, but control characters as text.
+        let numbers: Vec<u8> = (0u16..400).flat_map(|n| (n % 200).to_le_bytes()).collect();
+        let path = temp_file("u16-numbers.bin", &numbers);
+        let content = read(&path, None).unwrap();
+        assert!(!content.encoding.starts_with("UTF-16"), "{}", content.encoding);
+        assert!(content.binary);
+        // An odd length is not UTF-16 either.
+        let mut odd = utf16("plain text", true);
+        odd.push(b'x');
+        assert!(read(&temp_file("utf16-odd.txt", &odd), None).unwrap().binary);
+    }
+
+    #[test]
+    fn a_utf8_bom_is_kept() {
+        let bytes = b"\xEF\xBB\xBFline one\r\nline two\r\n";
+        let path = temp_file("utf8-bom.txt", bytes);
+        let content = read(&path, None).unwrap();
+        assert_eq!((content.encoding.as_str(), content.bom, content.text.as_str()), ("UTF-8", true, "line one\nline two\n"));
+        write(&path, &content.text, &content.encoding, content.bom, &content.eol).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+        // UTF-16 big endian with its BOM, too.
+        let mut be = vec![0xFE, 0xFF];
+        be.extend(utf16("ä\nb", false));
+        let path = temp_file("utf16be-bom.txt", &be);
+        let content = read(&path, None).unwrap();
+        assert_eq!((content.encoding.as_str(), content.bom), ("UTF-16BE", true));
+        write(&path, &content.text, &content.encoding, content.bom, &content.eol).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), be);
+    }
+
+    #[test]
+    fn mixed_line_endings_are_detected_by_the_most_common_one() {
+        let path = temp_file("mixed-eol.txt", b"a\r\nb\r\nc\nd\re");
+        let content = read(&path, None).unwrap();
+        assert_eq!((content.text.as_str(), content.eol.as_str()), ("a\nb\nc\nd\ne", "CRLF"));
+        assert!(content.mixed_eol);
+        assert!(!read(&temp_file("one-eol.txt", b"a\r\nb\r\n"), None).unwrap().mixed_eol);
+    }
+
+    /// Shift_JIS decodes the NEC-selected IBM extensions (lead bytes 0xED/0xEE) to the same characters as the IBM
+    /// extensions (0xFA–0xFC), and encodes them as the latter: an edited save would change bytes nobody touched.
+    #[test]
+    fn a_legacy_encoding_that_does_not_round_trip_is_lossy() {
+        let path = temp_file("sjis-dup.txt", b"\x82\xA0 \xED\x40");
+        let content = read(&path, Some("Shift_JIS")).unwrap();
+        assert!(content.lossy && !content.binary);
+        let path = temp_file("sjis-plain.txt", b"\x82\xA0 \xFA\x5C");
+        assert!(!read(&path, Some("Shift_JIS")).unwrap().lossy);
+        // Every byte of windows-1252 comes back as it was.
+        let all: Vec<u8> = (0x20..=0xFF).collect();
+        let path = temp_file("cp1252-all.txt", &all);
+        let content = read(&path, Some("windows-1252")).unwrap();
+        assert!(!content.lossy);
+        write(&path, &content.text, &content.encoding, content.bom, &content.eol).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), all);
+    }
+
+    /// Bytes that are valid in no encoding Kladde knows: whatever is guessed, a file that opens editable (neither
+    /// binary nor lossy) is saved with the bytes it had. Line breaks are left out: mixed ones are normalized
+    /// (a known limit, see docs/roadmap.md).
+    #[test]
+    fn a_file_that_opens_editable_saves_its_bytes_unchanged() {
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut editable = 0;
+        for round in 0..300 {
+            let len = 1 + (round * 7) % 200;
+            let bytes: Vec<u8> = (0..len)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 7;
+                    seed ^= seed << 17;
+                    let b = (seed >> 24) as u8;
+                    if b == b'\r' || b == b'\n' { b'x' } else { b }
+                })
+                .collect();
+            let path = temp_file("random-bytes.txt", &bytes);
+            let content = read(&path, None).unwrap();
+            if content.binary || content.lossy {
+                continue;
+            }
+            editable += 1;
+            write(&path, &content.text, &content.encoding, content.bom, &content.eol).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), bytes, "round {round}: {} changed the bytes", content.encoding);
+        }
+        assert!(editable > 10, "only {editable} files were editable");
     }
 
     #[test]

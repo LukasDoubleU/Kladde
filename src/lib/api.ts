@@ -12,6 +12,8 @@ export interface FileContent {
   size: number;
   binary: boolean;
   lossy: boolean;
+  /** More than one kind of line ending: a save of edits writes `eol` everywhere. */
+  mixedEol: boolean;
 }
 
 export interface FileStat {
