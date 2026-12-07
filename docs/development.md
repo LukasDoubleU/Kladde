@@ -31,6 +31,17 @@
   branch to `app.css` belong into the role block of `themes.css`, and old duplicate setting definitions must go.
 - After resolving: `npm run check` catches most leftovers.
 
+## Screenshots for the README
+
+`node scripts/screenshots.mjs [outputDir]` (after `npx tauri build --debug --no-bundle`) regenerates the pictures in
+`docs/`: `screenshot.png` (Markdown in Live Preview with several tabs open), `screenshot-preview.png` (source and
+preview side by side) and `screenshot-compare.png`. It drives the debug build through the e2e harness with an isolated
+profile and made-up demo files (English, nothing personal), at 1600 x 1000 CSS pixels with a device scale factor of
+1.5, Catppuccin Mocha with the default accent. The window stays off screen and gets no input from the desktop; the
+native title bar is not part of the page and so not in the pictures. PNGs above about 400 KB are reduced to 256 colors
+if ImageMagick (`magick`) is installed. Re-run it when the look of the UI changes, and look at the pictures before
+committing them: they are public. It uses DevTools ports 9490 and 9491.
+
 ## Commits
 
 - Conventional Commits, enforced by `.githooks/commit-msg` and CI (`scripts/check-commit-msg.sh`). Types and scopes

@@ -78,8 +78,9 @@ Rules:
 | settings | 9352–9353 |
 | theme | 9348, 9381–9383 |
 | update | 9349, 9359–9362, 9366–9368, 9394–9396 |
+| `scripts/screenshots.mjs` (not a test) | 9490–9491 |
 
-Free for new files: 9482 and up (9448 is free) (9380 and 9390 are taken by hot-exit now).
+Free for new files: 9482–9489 and 9492 and up (9448 is free) (9380 and 9390 are taken by hot-exit now).
 
 ## Environment variables
 
