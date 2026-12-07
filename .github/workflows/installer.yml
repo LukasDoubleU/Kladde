@@ -1,7 +1,10 @@
 # Builds the NSIS installer (debug build, same installer template as the release) and runs it silently on a clean
 # runner, the way winget does (scripts/check-installer.ps1). The release workflow runs the same check on the real
 # release installer; this one catches a broken installer or uninstall hook in the pull request that changes it.
-# Only runs when something that shapes the installer changed, or on demand.
+# It also upgrades from the v0.13.0 release, the last one whose publisher was derived from the app identifier
+# ("github"): the new installer must install into the same folder, leave one Apps & features entry and clean up the
+# registry key of the old publisher, as the app's updater and winget run it. Only runs when something that shapes the
+# installer changed, or on demand.
 name: Installer
 
 on:
@@ -51,14 +54,26 @@ jobs:
 
       - run: npm ci
 
-      # A debug build is much faster than the optimized release build and bundles the same installer.
+      # A debug build is much faster than the optimized release build and bundles the same installer. Its version is
+      # made up, only so that it is newer than the release the upgrade starts from.
       - name: Build the installer
-        run: npx tauri build --debug --bundles nsis
+        run: npx tauri build --debug --bundles nsis --config '{"version":"0.99.0"}'
 
-      - name: Silent install and uninstall
+      # The release the upgrade starts from, checked against the SHA-256 of its SHA256SUMS.txt (downloaded, never run
+      # outside of the check below).
+      - name: Download the previous release
         shell: pwsh
-        timeout-minutes: 10
         run: |
-          $setup = Get-ChildItem src-tauri/target/debug/bundle/nsis -Filter 'Kladde_*_x64-setup.exe' | Select-Object -First 1
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          ./scripts/check-installer.ps1 -Setup $setup.FullName -Version $version
+          $url = 'https://github.com/LukasDoubleU/Kladde/releases/download/v0.13.0/Kladde_0.13.0_x64-setup.exe'
+          $path = Join-Path $env:RUNNER_TEMP 'Kladde_0.13.0_x64-setup.exe'
+          Invoke-WebRequest -Uri $url -OutFile $path
+          $hash = (Get-FileHash $path -Algorithm SHA256).Hash
+          if ($hash -ne 'DA3CA3395BECD7AA3F8A69F9936A56E359541948C5D262BA034C256188806F37') { throw "unexpected hash $hash" }
+          "PREVIOUS_SETUP=$path" >> $env:GITHUB_ENV
+
+      - name: Silent install, upgrade and uninstall
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $setup = Get-ChildItem src-tauri/target/debug/bundle/nsis -Filter 'Kladde_0.99.0_x64-setup.exe' | Select-Object -First 1
+          ./scripts/check-installer.ps1 -Setup $setup.FullName -Version 0.99.0 -PreviousSetup $env:PREVIOUS_SETUP -PreviousVersion 0.13.0
