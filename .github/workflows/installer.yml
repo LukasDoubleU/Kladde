@@ -1,0 +1,64 @@
+# Builds the NSIS installer (debug build, same installer template as the release) and runs it silently on a clean
+# runner, the way winget does (scripts/check-installer.ps1). The release workflow runs the same check on the real
+# release installer; this one catches a broken installer or uninstall hook in the pull request that changes it.
+# Only runs when something that shapes the installer changed, or on demand.
+name: Installer
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - src-tauri/tauri.conf.json
+      - src-tauri/tauri.updater.conf.json
+      - src-tauri/windows/**
+      - scripts/check-installer.ps1
+      - .github/workflows/installer.yml
+  pull_request:
+    paths:
+      - src-tauri/tauri.conf.json
+      - src-tauri/tauri.updater.conf.json
+      - src-tauri/windows/**
+      - scripts/check-installer.ps1
+      - .github/workflows/installer.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: installer-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      # A debug build is much faster than the optimized release build and bundles the same installer.
+      - name: Build the installer
+        run: npx tauri build --debug --bundles nsis
+
+      - name: Silent install and uninstall
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $setup = Get-ChildItem src-tauri/target/debug/bundle/nsis -Filter 'Kladde_*_x64-setup.exe' | Select-Object -First 1
+          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          ./scripts/check-installer.ps1 -Setup $setup.FullName -Version $version
