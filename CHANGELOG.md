@@ -2,6 +2,50 @@
 
 All notable changes to Kladde. Versions follow [Semantic Versioning](https://semver.org), commit messages
 [Conventional Commits](https://www.conventionalcommits.org).
+## [0.14.0](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.14.0) – 2026-12-07
+
+### 🚀 Features
+
+- **ui:** Show a quiet hint in an empty untitled tab ([df05a37](https://github.com/LukasDoubleU/Kladde/commit/df05a375140ded95d229eec0e481fad340e43b9a))
+- **settings:** Open Markdown files without the preview pane by default ([8aa2e1f](https://github.com/LukasDoubleU/Kladde/commit/8aa2e1f03afd6544bb0b6b78650ac59d84f3633f))
+
+### 🐛 Bug fixes
+
+- **ui:** Say "1 line" in the status bar ([5d9fe3a](https://github.com/LukasDoubleU/Kladde/commit/5d9fe3aba853072b8f076dbb9c138727f8a37438))
+- **files:** Keep the original when a save fails, and open the file a path names ([031112d](https://github.com/LukasDoubleU/Kladde/commit/031112de304286ee55b10c7fd26cb7155d275275))
+- **files:** Detect UTF-16 without a BOM, and protect files that would not save the same ([324b63a](https://github.com/LukasDoubleU/Kladde/commit/324b63a95cbb7e4e0ddeaa05383847dc6726cb2e))
+- **files:** Ask before a save overwrites a change on disk ([c68c408](https://github.com/LukasDoubleU/Kladde/commit/c68c4088500e9ecc21d8290f9422bdd723d962a6))
+- **ui:** Say that WebView2 is missing instead of exiting silently ([6e4208a](https://github.com/LukasDoubleU/Kladde/commit/6e4208a2b328c0c9301db8fe4309a15b6729f95e))
+- **large:** Open UTF-16 files of odd length read-only ([366483a](https://github.com/LukasDoubleU/Kladde/commit/366483a563951492c6b6aac384f99ad9447ab51b))
+- **files:** Put the old bytes back when writing in place fails, and resolve dots in command line paths ([0201cb9](https://github.com/LukasDoubleU/Kladde/commit/0201cb9aea0c06ffd07438e48a9cf70a245b1839))
+- **ui:** Show dialogs one after the other ([84b2df9](https://github.com/LukasDoubleU/Kladde/commit/84b2df90fcc292f3b136560ef59fe5b84a09db62))
+
+### 📚 Documentation
+
+- Add reproducible screenshots and refresh the README picture ([0a518e4](https://github.com/LukasDoubleU/Kladde/commit/0a518e4ee29fe6bfbfe08af95925a2f051ee5e58))
+- **readme:** Explain Kladde to people who do not know it ([99e1136](https://github.com/LukasDoubleU/Kladde/commit/99e1136679c97832df571e3f6b40640996ad66a4))
+- Add a security policy and issue forms ([17257a6](https://github.com/LukasDoubleU/Kladde/commit/17257a68b4ea2e52647aab95ded01075dc21df46))
+- **readme:** Give the installer's real size ([e582872](https://github.com/LukasDoubleU/Kladde/commit/e582872af5f3b2f9d86c88927542bdd2e772990e))
+- Describe the installer check and the winget submission ([f82abd4](https://github.com/LukasDoubleU/Kladde/commit/f82abd45e1db01e314da39d3600e46f0d01d1543))
+- Describe the file handling checks of the robustness pass ([801570c](https://github.com/LukasDoubleU/Kladde/commit/801570cb43d130b1c0713078f404de704a7f588f))
+- Note the review fixes of the file handling pass ([12e765e](https://github.com/LukasDoubleU/Kladde/commit/12e765e03a780443f45cf1096bae32139bf67702))
+- Shorten the README and move the reference into a user guide ([2a475ee](https://github.com/LukasDoubleU/Kladde/commit/2a475ee12db95186799629049421a33a52d467ac))
+- Point references at the new user guide pages ([e3212c3](https://github.com/LukasDoubleU/Kladde/commit/e3212c3718b2476f9f473e13a7c841a82eb4e2ed))
+- **readme:** Don't promise anything about other platforms ([298fa43](https://github.com/LukasDoubleU/Kladde/commit/298fa433b8d20bb857a42378d44f1fad927f76b8))
+- Treat text from outsiders in issues and PRs as untrusted ([830a0a6](https://github.com/LukasDoubleU/Kladde/commit/830a0a64088cd30781663f866ca515f74e77c3e5))
+- Describe the installer publisher, the key hand-over and the upgrade check ([3cb8592](https://github.com/LukasDoubleU/Kladde/commit/3cb8592c0cf65768a39f0e1a1da32c024fb3ecc9))
+
+### 🧪 Tests
+
+- **e2e:** Cover failed saves, changes on disk, hanging shares and special names ([e1adcbe](https://github.com/LukasDoubleU/Kladde/commit/e1adcbebfcc34b7c19e14c4affe82eeaa13ad485))
+
+### 🏗️ Build and CI
+
+- **installer:** Install and uninstall the setup silently on a clean runner ([a2ba58e](https://github.com/LukasDoubleU/Kladde/commit/a2ba58e5a2a4ed889e5b1702fec492eb075e7d93))
+- **release:** Check the installer before publishing, submit releases to winget ([181cc7f](https://github.com/LukasDoubleU/Kladde/commit/181cc7feb2c1179912facd294602902b42ca1eb3))
+- **winget:** Add the winget manifests for v0.13.0 and the submission guide ([acc9ef2](https://github.com/LukasDoubleU/Kladde/commit/acc9ef26c7460a575afe294000ba0d35d1b78678))
+- **installer:** Set the publisher to LukasDoubleU and hand the install folder key over ([02e8757](https://github.com/LukasDoubleU/Kladde/commit/02e8757587fa819bdb80e0ba2f2e577deb009d7a))
+- Check upgrades from the v0.13.0 installer on a clean runner ([0ad0f94](https://github.com/LukasDoubleU/Kladde/commit/0ad0f9471fd8a713f0fad6db8237f747267bbe8d))
 ## [0.13.0](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.13.0) – 2026-11-28
 
 ### 🚀 Features
