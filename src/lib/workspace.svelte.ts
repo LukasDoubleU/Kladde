@@ -114,6 +114,8 @@ interface Runtime {
   bytesConfirmed?: boolean;
   /** The dialog asking for that, while it is open. */
   confirming?: Promise<boolean>;
+  /** The question whether to overwrite a change on disk, while it is open (`confirmOverwrite`). */
+  confirmingOverwrite?: Promise<boolean>;
   /** The last file state seen on disk, and the one the user chose to ignore ("Keep my version"). */
   diskSeen?: string;
   diskIgnored?: string;
@@ -1473,10 +1475,16 @@ class Workspace {
    * after the next check, so without this Save all (tabs in the background) or a quick Ctrl+S would silently
    * replace what the other program wrote. A file that is gone is simply written again.
    */
-  private async confirmOverwrite(tab: Tab): Promise<boolean> {
+  private confirmOverwrite(tab: Tab): Promise<boolean> {
     const rt = this.runtime.get(tab.id);
-    if (!tab.path || !rt) return true;
-    const stat = await api.statFile(tab.path);
+    if (!tab.path || !rt) return Promise.resolve(true);
+    // A second save of the tab while the question is open waits for the same answer.
+    rt.confirmingOverwrite ??= this.askOverwrite(tab, rt).finally(() => (rt.confirmingOverwrite = undefined));
+    return rt.confirmingOverwrite;
+  }
+
+  private async askOverwrite(tab: Tab, rt: Runtime): Promise<boolean> {
+    const stat = await api.statFile(tab.path!);
     const seen = `${stat.mtime}:${stat.size}`;
     if (!stat.exists || stat.mtime === tab.mtime || seen === rt.diskIgnored) return true;
     if (tab.id !== this.activeId) this.activate(tab.id);
@@ -2160,19 +2168,32 @@ class Workspace {
     action?.run();
   }
 
+  /** The dialogs asked for so far, settled in order (`ask`). */
+  private dialogs: Promise<unknown> = Promise.resolve();
+
+  /**
+   * Shows a dialog and resolves with the id of the button chosen. Dialogs are shown one after the other: a second
+   * one replacing the first would leave the first caller waiting forever (two saves asking at once, and Save all
+   * or the close prompt behind them hanging).
+   */
   ask(message: string, buttons: DialogRequest["buttons"], detail?: string): Promise<string> {
-    return new Promise((resolve) => {
-      this.dialog = {
-        message,
-        detail,
-        buttons,
-        resolve: (id) => {
-          this.dialog = null;
-          resolve(id);
-          this.refocusDocument();
-        },
-      };
-    });
+    const answer = this.dialogs.then(
+      () =>
+        new Promise<string>((resolve) => {
+          this.dialog = {
+            message,
+            detail,
+            buttons,
+            resolve: (id) => {
+              this.dialog = null;
+              resolve(id);
+              this.refocusDocument();
+            },
+          };
+        }),
+    );
+    this.dialogs = answer;
+    return answer;
   }
 
   pick(request: Omit<PickerRequest, "resolve">): Promise<PickItem | string | null> {

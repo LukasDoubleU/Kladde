@@ -174,13 +174,16 @@ test("a save does not overwrite a change on disk without asking; Keep my version
     await app.waitFor(activeIs("shared.txt"));
     await edit(app, "mine ");
 
-    // Changed on disk, saved before anything was decided: Kladde asks, Cancel writes nothing.
+    // Changed on disk, saved before anything was decided: Kladde asks, Cancel writes nothing. Two saves in a row
+    // share one question (a second dialog used to replace the first, whose save then never finished).
     changeOnDisk(file, "theirs\n", 10);
+    await app.key("Ctrl+S");
     await app.key("Ctrl+S");
     await app.waitFor("/changed by another program/.test(document.querySelector('.dialog .message')?.textContent ?? '')");
     await clickButton(app, ".dialog button", "Cancel");
     await app.waitFor("!document.querySelector('.dialog')");
-    await sleep(300);
+    await sleep(500);
+    assert.equal(await app.eval("document.querySelector('.dialog .message')?.textContent ?? null"), null, "a second question");
     assert.equal(readFileSync(file, "utf8"), "theirs\n");
     assert.deepEqual((await app.state()).dirty, ["shared.txt"]);
 
