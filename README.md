@@ -8,6 +8,12 @@
   A lightweight text editor for Windows: a Notepad++ replacement with first-class Markdown.
 </p>
 
+<p align="center">
+  <a href="https://kladde.lukasdoubleu.com"><b>kladde.lukasdoubleu.com</b></a> ·
+  <a href="https://github.com/LukasDoubleU/Kladde/releases/latest">Download</a> ·
+  <a href="docs/README.md">User guide</a>
+</p>
+
 > [!IMPORTANT]
 > **Written by AI.** Kladde's code, tests and documentation are written by AI coding agents (Anthropic's Claude, via
 > Claude Code), directed by me. I decide what gets built and I use it every day, but I do not review every line. It is
