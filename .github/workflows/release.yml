@@ -8,6 +8,10 @@
 # With the repository secret TAURI_SIGNING_PRIVATE_KEY (the updater key, see CLAUDE.md) the installer is also
 # signed for Kladde's built-in updater and the release carries latest.json and the .sig file. Without the
 # secret (forks, first tries) the build works as before, just without update data.
+#
+# Before anything is published, the built installer is installed and removed silently on the runner (the way
+# winget runs it, scripts/check-installer.ps1). After the release is published, the winget job submits it to the
+# Windows Package Manager when the secret WINGET_TOKEN is set (winget.yml, packaging/winget/README.md).
 name: Release
 
 on:
@@ -37,6 +41,8 @@ concurrency:
 jobs:
   release:
     runs-on: windows-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     defaults:
       run:
         shell: bash
@@ -125,6 +131,15 @@ jobs:
           (cd release && sha256sum *.exe > SHA256SUMS.txt)
           ls -l release
 
+      # winget and the Add/Remove Programs entry depend on what the installer does when run silently: a broken
+      # installer must stop the release here, not after it is published. Runs on the file that gets published.
+      - name: Silent install and uninstall of the installer
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: ./scripts/check-installer.ps1 -Setup "release/Kladde_$($env:VERSION)_x64-setup.exe" -Version $env:VERSION
+
       - name: Changelog and release notes
         env:
           TAG: ${{ steps.version.outputs.tag }}
@@ -162,3 +177,12 @@ jobs:
           flags=()
           if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
           gh release create "$TAG" release/* --verify-tag --title "Kladde $TAG" --notes-file notes.md "${flags[@]}"
+
+  # Opens the winget-pkgs pull request for the new version. Skips itself without the WINGET_TOKEN secret.
+  winget:
+    needs: release
+    if: ${{ !inputs.dry_run && !inputs.prerelease }}
+    uses: ./.github/workflows/winget.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+    secrets: inherit

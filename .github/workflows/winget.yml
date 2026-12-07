@@ -1,0 +1,102 @@
+# Submits a published release to the Windows Package Manager (a pull request against microsoft/winget-pkgs),
+# so that `winget install LukasDoubleU.Kladde` and `winget upgrade` see it. See packaging/winget/README.md.
+#
+# Called by release.yml after it published a release (events created with the workflow token do not start other
+# workflows, so a `release: published` trigger would never fire for it). "Run workflow" repeats a submission.
+#
+# Skips cleanly (a notice, no failure) while WINGET_TOKEN is not set, and while the package is not in
+# microsoft/winget-pkgs yet: the first version is submitted by hand (the manifests are in packaging/winget).
+name: Winget
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: Release tag to submit (vX.Y.Z)
+        type: string
+        required: true
+    secrets:
+      WINGET_TOKEN:
+        required: false
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to submit (vX.Y.Z)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: winget-${{ inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  PACKAGE: LukasDoubleU.Kladde
+  # komac builds the manifests from the release's installer and opens the pull request. It is a pinned release
+  # whose download is checked against a pinned hash (from that release's SHA256SUMS), instead of an action that
+  # fetches an unpinned tool at run time.
+  KOMAC_VERSION: 2.17.2
+  KOMAC_SHA256: b03b020eec98acfb0b53e284a6e21815b884be33de6785b97e7a120f0e748966
+
+jobs:
+  submit:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check preconditions
+        id: check
+        env:
+          TAG: ${{ inputs.tag }}
+          WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::notice::$TAG is not a final release tag (vX.Y.Z): nothing to submit to winget."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ -z "$WINGET_TOKEN" ]; then
+            echo "::notice::The repository secret WINGET_TOKEN is not set: skipping the winget submission (packaging/winget/README.md)."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # komac only adds versions to a package that exists; the first version is submitted by hand.
+          if ! out=$(gh api "repos/microsoft/winget-pkgs/contents/manifests/l/LukasDoubleU/Kladde" 2>&1); then
+            if grep -q "Not Found" <<< "$out"; then
+              echo "::notice::$PACKAGE is not in microsoft/winget-pkgs yet: skipping (the first version is submitted by hand, see packaging/winget/README.md)."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::Could not look up $PACKAGE in microsoft/winget-pkgs: $out"
+            exit 1
+          fi
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Install komac
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          base="https://github.com/russellbanks/Komac/releases/download/v${KOMAC_VERSION}"
+          curl -fsSL -o komac.tar.gz "$base/komac-${KOMAC_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
+          echo "${KOMAC_SHA256}  komac.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/komac"
+          tar -xzf komac.tar.gz -C "$RUNNER_TEMP/komac" komac
+          echo "$RUNNER_TEMP/komac" >> "$GITHUB_PATH"
+
+      # The token is the classic personal access token of the account that owns a fork of microsoft/winget-pkgs.
+      # `|x64`: the NSIS stub inside the setup is 32-bit, so komac must not take the architecture from the file.
+      - name: Submit to winget-pkgs
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.WINGET_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}/Kladde_${VERSION}_x64-setup.exe"
+          komac update "$PACKAGE" \
+            --version "$VERSION" \
+            --urls "${url}|x64" \
+            --release-notes-url "https://github.com/${GITHUB_REPOSITORY}/releases/tag/${TAG}" \
+            --skip-pr-check \
+            --submit
