@@ -90,6 +90,15 @@ committing them: they are public. It uses DevTools ports 9490 and 9491.
 - `cliff.toml` gotcha: write regexes as TOML literal strings (`'^chore\(release\)'`); escaping in basic strings
   is easy to get wrong and silently changes the pattern.
 
+## Website
+
+`site/` is the one-page website (plain HTML and CSS, no build tools, no tracking, nothing loaded from other sites; the
+two fonts are copies of the app's). `node scripts/build-site.mjs <version> [outDir]` assembles it: it adds the icon and
+the README's screenshots (one source: `assets/` and `docs/`) and writes the version into the download links.
+`pages.yml` publishes it to GitHub Pages when those files change on main and after every release (called by
+`release.yml`). The custom domain is set in the repository's Pages settings; its DNS record is a CNAME to
+`lukasdoubleu.github.io`.
+
 ## Installer and publisher
 
 `bundle.publisher` (`LukasDoubleU`) is what Apps & features shows. Without it Tauri takes the second part of the

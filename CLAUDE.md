@@ -39,7 +39,7 @@ anything employer-related out of code, commits, issues, release notes and docs.
   files, tab kind `document`): `components/DocumentView.svelte`, `lib/documents.ts`, `lib/css-scan.ts`,
   `lib/document-clean.ts`.
 - `tests/unit/`, `tests/e2e/` (harness `kladde.mjs`), `scripts/` (commit check, version, update manifest, `screenshots.mjs` for the README pictures, `check-installer.ps1`),
-  `.github/workflows/` (`ci.yml`, `release.yml`, `installer.yml`, `winget.yml`), `packaging/winget/` (winget manifests and how to submit them), `cliff.toml` (changelog/versions), `docs/`.
+  `site/` (the website, built by `scripts/build-site.mjs`), `.github/workflows/` (`ci.yml`, `release.yml`, `installer.yml`, `winget.yml`, `pages.yml`), `packaging/winget/` (winget manifests and how to submit them), `cliff.toml` (changelog/versions), `docs/`.
 
 ## Commands
 

@@ -1,0 +1,60 @@
+# Publishes the website (site/, see scripts/build-site.mjs) to GitHub Pages.
+#
+# Runs when the page or its pictures change on main, and after a release (called by release.yml, because a release
+# created with the workflow token does not start other workflows): the page names the latest version in its
+# download links. "Run workflow" publishes it again.
+name: Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - site/**
+      - scripts/build-site.mjs
+      - docs/screenshot*.png
+      - assets/icon.svg
+      - .github/workflows/pages.yml
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      # Always main: after a release, the checkout must have the release commit's pictures and page.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Latest release
+        id: latest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name)
+          echo "Latest release: $tag"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: node scripts/build-site.mjs "${{ steps.latest.outputs.version }}" _site
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4

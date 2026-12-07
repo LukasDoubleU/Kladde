@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kladde – a lightweight text editor for Windows</title>
+<meta name="description" content="Kladde is a free, lightweight text editor for Windows: a Notepad++ replacement with first-class Markdown, hot exit and multi-gigabyte files.">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#1e1e2e">
+<link rel="canonical" href="https://kladde.lukasdoubleu.com/">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Kladde – a lightweight text editor for Windows">
+<meta property="og:description" content="A Notepad++ replacement with first-class Markdown. Never loses what you typed. Free and open source.">
+<meta property="og:url" content="https://kladde.lukasdoubleu.com/">
+<meta property="og:image" content="https://kladde.lukasdoubleu.com/screenshot.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="preload" href="fonts/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="hero">
+  <img class="icon" src="icon.svg" width="96" height="96" alt="">
+  <h1>Kladde</h1>
+  <p class="tagline">A lightweight text editor for Windows:<br>a Notepad++ replacement with first-class Markdown.</p>
+
+  <div class="actions">
+    <a class="button primary" href="https://github.com/LukasDoubleU/Kladde/releases/download/v__VERSION__/Kladde___VERSION___x64-setup.exe">
+      Download for Windows
+      <small>Installer · v__VERSION__ · about 7 MB</small>
+    </a>
+    <a class="button" href="https://github.com/LukasDoubleU/Kladde/releases/download/v__VERSION__/Kladde___VERSION___x64_portable.exe">
+      Portable exe
+      <small>No installation</small>
+    </a>
+  </div>
+  <p class="meta">
+    Free and open source (MIT) · Windows 10 and 11, 64-bit ·
+    <a href="https://github.com/LukasDoubleU/Kladde">Source on GitHub</a> ·
+    <a href="https://github.com/LukasDoubleU/Kladde/releases">All versions</a>
+  </p>
+
+  <img class="shot" src="screenshot.png" width="2400" height="1500"
+       alt="Kladde editing a Markdown file in Live Preview, with several other files open in tabs">
+</header>
+
+<main>
+  <section class="intro">
+    <p>
+      <em>Kladde</em> is German for a rough-draft notebook. It is for the files you edit in a plain editor every day:
+      notes, Markdown, logs, configuration, scripts, a bit of code. It opens in a fraction of a second, opens anything,
+      and never loses what you typed. It is not an IDE: no project tree, no Git, no language servers, no plugins, on purpose.
+    </p>
+  </section>
+
+  <section class="features" aria-label="Features">
+    <article>
+      <h2 class="c1">Never loses text</h2>
+      <p>Closing the window never asks. Every tab, saved or not, is there at the next start, even after a crash.
+         Saving is crash-safe, and files that are not text open read-only.</p>
+    </article>
+    <article>
+      <h2 class="c2">Markdown, formatted</h2>
+      <p>Edit Markdown like in Obsidian with Live Preview, or side by side with a preview that draws Mermaid diagrams
+         and math. The file stays plain Markdown.</p>
+    </article>
+    <article>
+      <h2 class="c3">Opens anything</h2>
+      <p>About 145 languages, any encoding, and multi-gigabyte logs that open at once and can be searched and
+         edited. Word documents open in a viewer.</p>
+    </article>
+    <article>
+      <h2 class="c4">Compare built in</h2>
+      <p>A side-by-side diff of two tabs, a tab and its file on disk, or a tab and the clipboard, with the changed
+         words marked.</p>
+    </article>
+    <article>
+      <h2 class="c5">Commands, not menus</h2>
+      <p><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd> lists everything. Keyboard presets for Notepad++ and VS Code
+         users, chords and a shortcut editor.</p>
+    </article>
+    <article>
+      <h2 class="c6">Private by default</h2>
+      <p>Nothing leaves your machine unless you turn it on. Optional grammar checking runs a LanguageTool that
+         Kladde downloads and runs locally.</p>
+    </article>
+  </section>
+
+  <section class="shots">
+    <figure>
+      <img src="screenshot-preview.png" width="2400" height="1500" loading="lazy"
+           alt="A Markdown file and its preview side by side, with a Mermaid diagram, math and a task list">
+      <figcaption>Source and preview side by side: diagrams, math, task lists.</figcaption>
+    </figure>
+    <figure>
+      <img src="screenshot-compare.png" width="2400" height="1500" loading="lazy"
+           alt="Two versions of a script compared, with changed lines and words marked">
+      <figcaption>Compare two tabs, or a tab with its file on disk or the clipboard.</figcaption>
+    </figure>
+  </section>
+
+  <section class="notes">
+    <h2>Good to know</h2>
+    <dl>
+      <div>
+        <dt>Written by AI</dt>
+        <dd>Kladde's code, tests and documentation are written by AI coding agents (Anthropic's Claude), directed by
+            me. I decide what gets built and use it every day, but I do not review every line. It is tested on every
+            change (unit, Rust and end-to-end tests), but it is not hand-written: judge it accordingly.</dd>
+      </div>
+      <div>
+        <dt>Windows only</dt>
+        <dd>Kladde runs on Windows 10 and 11 (x64). There are no macOS or Linux builds: it uses Windows APIs
+            directly.</dd>
+      </div>
+      <div>
+        <dt>Opinionated</dt>
+        <dd>I build Kladde for my own use, so its scope and defaults follow my preferences. Most of it should work as
+            sensible defaults for others too, but there is no promise of support.</dd>
+      </div>
+      <div>
+        <dt>Not code-signed yet</dt>
+        <dd>Windows SmartScreen may ask for confirmation on the first start. Kladde updates itself afterwards and
+            asks before installing an update.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="links">
+    <a href="https://github.com/LukasDoubleU/Kladde/blob/main/docs/README.md">
+      <strong>User guide</strong><span>Features, shortcuts, settings and themes</span>
+    </a>
+    <a href="https://github.com/LukasDoubleU/Kladde/blob/main/docs/features.md#compared-with-notepad">
+      <strong>Compared with Notepad++</strong><span>What is the same, different and missing</span>
+    </a>
+    <a href="https://github.com/LukasDoubleU/Kladde/issues/new/choose">
+      <strong>Report a bug or request a feature</strong><span>Very welcome, there are forms for both</span>
+    </a>
+    <a href="https://github.com/LukasDoubleU/Kladde/blob/main/CHANGELOG.md">
+      <strong>Changelog</strong><span>What changed in each version</span>
+    </a>
+  </section>
+</main>
+
+<footer>
+  <p>
+    Kladde is <a href="https://github.com/LukasDoubleU/Kladde/blob/main/LICENSE">MIT-licensed</a>.
+    Colors: <a href="https://github.com/catppuccin/catppuccin">Catppuccin</a>.
+    Fonts: <a href="https://www.jetbrains.com/lp/mono/">JetBrains Mono</a> and <a href="https://rsms.me/inter/">Inter</a>.
+    This page sets no cookies and loads nothing from other sites.
+  </p>
+</footer>
+
+</body>
+</html>
