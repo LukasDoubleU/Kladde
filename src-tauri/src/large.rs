@@ -1234,11 +1234,17 @@ impl LargeFile {
 /// Whether the start of a file is binary or lossy (see `files::sniff_flags`). The viewer never reads the whole
 /// file, so it judges by the first megabyte, like the encoding. An unreadable file counts as text here: the
 /// viewer's own reads report the error.
+///
+/// A UTF-16 file of odd length is lossy as well, whatever its start says: the document is a whole number of
+/// 2-byte units (`size` rounds down), so a save would drop the last byte. This also catches a large file whose
+/// start looks like UTF-16 without a BOM (`guess_encoding` only sees the first megabyte, not the odd length).
 fn sniff_start(file: &File, size: u64, encoding: &'static Encoding, bom_len: u64) -> (bool, bool) {
     let mut head = vec![0u8; size.min(SNIFF_LEN as u64) as usize];
     let n = read_at(file, &mut head, 0).unwrap_or(0);
     let body = &head[(bom_len as usize).min(n)..n];
-    sniff_flags(body, encoding, n as u64 == size)
+    let (binary, lossy) = sniff_flags(body, encoding, n as u64 == size);
+    let utf16 = encoding == UTF_16LE || encoding == UTF_16BE;
+    (binary, lossy || (utf16 && size.saturating_sub(bom_len) % 2 != 0))
 }
 
 /// What `LargeFiles::register` needs to know about a file that was just opened.
@@ -1355,17 +1361,27 @@ impl LargeFiles {
     /// the old one: the returned id replaces `id`, which is closed. `journal` (backup folder and tab
     /// id) is removed once the file is replaced, so a crash right after the save does not restore
     /// edits that are already in the file.
+    /// Whether another open large file is `real` (canonical) and holds its guard (it has unsaved edits).
+    fn held_by_another_tab(&self, id: u32, real: &Path) -> bool {
+        let open: Vec<_> = self.open.lock().unwrap().iter().filter(|(&other, _)| other != id).map(|(_, f)| f.clone()).collect();
+        open.iter().any(|f| f.guard.lock().unwrap().is_some() && fs::canonicalize(&f.path).is_ok_and(|p| p == real))
+    }
+
     pub fn save(&self, id: u32, target: Option<&Path>, journal: Option<(&Path, &str)>) -> Result<LargeOpened, String> {
         let file = self.get(id)?;
         if !file.done.load(Ordering::Acquire) {
             return Err("The file is still being indexed; save once that is done.".into());
         }
-        if file.saving.swap(true, Ordering::AcqRel) {
-            return Err("The file is already being saved.".into());
-        }
         let path = target.map_or_else(|| file.path.clone(), Path::to_path_buf);
         // Follow symlinks like write_safely: the link stays, its target gets the content.
         let real = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if target.is_some() && self.held_by_another_tab(id, &real) {
+            // Its guard denies writing, which the save would report as "another program".
+            return Err("The file is open in another Kladde tab with unsaved changes. Save or close that tab first.".into());
+        }
+        if file.saving.swap(true, Ordering::AcqRel) {
+            return Err("The file is already being saved.".into());
+        }
         let expected = file.doc_size();
         // `saving` stays set from here on when the save succeeds: the document is replaced by the
         // written file below, so an edit to it now would be lost together with the journal.
@@ -1460,13 +1476,28 @@ mod tests {
         let guessed = files.open(&write("flags-guessed.txt", b"caf\xE9 \xFF\xFE broken\n")).unwrap();
         assert!(!guessed.binary);
         // UTF-16 is full of NUL bytes and still text.
-        let utf16 = files.open(&write("flags-utf16.txt", &utf16("hello\nworld", true, true))).unwrap();
-        assert!(!utf16.binary && !utf16.lossy);
+        let wide = files.open(&write("flags-utf16.txt", &utf16("hello\nworld", true, true))).unwrap();
+        assert!(!wide.binary && !wide.lossy);
         // A multi-byte character cut by the end of the sniffed start is no damage.
         let mut long = "a".repeat(SNIFF_LEN - 1).into_bytes();
         long.extend("é and more\n".as_bytes());
         let cut = files.open(&write("flags-cut.txt", &long)).unwrap();
         assert!(!cut.binary && !cut.lossy);
+        // UTF-16 of odd length: the last byte is no 2-byte unit, a save would drop it. With a BOM, and without one
+        // in a file larger than the sniffed start (the encoding is guessed from the start only).
+        let mut odd = utf16("hello\nworld", true, true);
+        odd.push(b'!');
+        let odd = files.open(&write("flags-utf16-odd.txt", &odd)).unwrap();
+        assert!(odd.lossy && !odd.binary);
+        let mut big = utf16(&"line of text\n".repeat(SNIFF_LEN / 20), true, false);
+        assert!(big.len() > SNIFF_LEN);
+        let even = files.open(&write("flags-utf16-big.txt", &big)).unwrap();
+        assert_eq!(even.encoding, "UTF-16LE");
+        assert!(!even.lossy && !even.binary);
+        big.push(b'!');
+        let odd = files.open(&write("flags-utf16-big-odd.txt", &big)).unwrap();
+        assert_eq!(odd.encoding, "UTF-16LE");
+        assert!(odd.lossy && !odd.binary);
     }
 
     #[test]
@@ -1816,6 +1847,25 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"a\nb\n");
         assert_eq!(std::fs::read(&target).unwrap(), b"a\nbc\n");
         assert!(!files.info(saved.id).unwrap().dirty);
+        files.close(saved.id);
+    }
+
+    #[test]
+    fn save_as_onto_a_file_with_unsaved_edits_in_another_tab_says_so() {
+        let (source, other) = (temp("save-as-held-src.txt"), temp("save-as-held-dst.txt"));
+        std::fs::write(&source, "a\n").unwrap();
+        std::fs::write(&other, "b\n").unwrap();
+        let files = LargeFiles::default();
+        let (id, file) = open(&files, &source);
+        let (other_id, other_file) = open(&files, &other);
+        insert(&file, 0, 1, "x");
+        insert(&other_file, 0, 1, "y");
+        let err = files.save(id, Some(&other), None).err().unwrap();
+        assert!(err.contains("another Kladde tab"), "{err}");
+        assert_eq!(std::fs::read(&other).unwrap(), b"b\n");
+        files.close(other_id);
+        let saved = files.save(id, Some(&other), None).unwrap();
+        assert_eq!(std::fs::read(&other).unwrap(), b"ax\n");
         files.close(saved.id);
     }
 
