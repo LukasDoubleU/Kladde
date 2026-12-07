@@ -287,7 +287,8 @@ sleeping. `key("Ctrl+Shift+P")` reports the focus state when the palette does no
   runs a diagnostics step when something failed (processes, WebView2 command line, DevTools endpoint, stderr).
   Steps have timeouts, so a hang fails the job instead of blocking it for hours.
 - `.github/workflows/installer.yml` (not required): builds the debug NSIS installer and runs
-  `scripts/check-installer.ps1` (silent install and uninstall, as winget does) when the installer's inputs changed
+  `scripts/check-installer.ps1` (silent install and uninstall, as winget does, and upgrades from the v0.13.0 release the way
+  the app's updater (`/P /UPDATE`) and winget (`/S`) run them, once in a custom folder) when the installer's inputs changed
   (`tauri.conf.json`, `src-tauri/windows/`, the script) or on demand. The release workflow runs the same script on the
   release installer. The script only runs on GitHub Actions, never locally.
 - The runner's interactive session has a desktop, so the windows are real, but off screen like locally.

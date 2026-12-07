@@ -64,10 +64,12 @@ committing them: they are public. It uses DevTools ports 9490 and 9491.
   5. writes `CHANGELOG.md` and the release notes (git-cliff + `.github/release-footer.md`);
   6. commits `chore(release): vX.Y.Z` as github-actions[bot], tags, pushes to `main` and publishes the release.
 - Before anything is committed or published, `scripts/check-installer.ps1` installs the built setup silently (`/S`, as
-  winget does) on the runner, checks the exe, the uninstaller and the per-user Apps & features entry (key `Kladde`), that
-  nothing started, then uninstalls silently and checks that everything is gone. It refuses to run outside GitHub Actions
+  winget does) on the runner, checks the exe, the uninstaller, the shortcuts and the per-user Apps & features entry (key
+  `Kladde`, publisher from `bundle.publisher`), that nothing started, then uninstalls silently and checks that everything
+  is gone, the installer's registry keys included. It refuses to run outside GitHub Actions
   (it would replace the developer's own installed copy). `installer.yml` runs it on a debug build in pull requests that
-  touch the installer (`tauri.conf.json`, `src-tauri/windows/`, the script).
+  touch the installer (`tauri.conf.json`, `src-tauri/windows/`, the script). There it also upgrades from the v0.13.0
+  release (see below).
 - **winget:** after a published, non-prerelease release the `winget` job (`winget.yml`, komac) opens the pull request
   that adds the version to microsoft/winget-pkgs. It needs the repository secret `WINGET_TOKEN`: a classic personal
   access token with the scope `public_repo` of an account that owns a fork of `microsoft/winget-pkgs`; without the
@@ -82,6 +84,32 @@ committing them: they are public. It uses DevTools ports 9490 and 9491.
   repository secret. Never commit it, never replace it: installed copies could no longer update.
 - `cliff.toml` gotcha: write regexes as TOML literal strings (`'^chore\(release\)'`); escaping in basic strings
   is easy to get wrong and silently changes the pattern.
+
+## Installer and publisher
+
+`bundle.publisher` (`LukasDoubleU`) is what Apps & features shows. Without it Tauri takes the second part of the
+identifier, which was `github` up to v0.13.0. In Tauri's NSIS template (`installer.nsi`, tauri-cli 2.12.4) the
+publisher, `MANUFACTURER`, is used for:
+
+- the `Publisher` value of the Apps & features entry. The entry's key is `...\Uninstall\Kladde`, the product name, so
+  an upgrade overwrites the same entry and there is exactly one;
+- `HKCU\Software\<publisher>\Kladde`, whose default value is the install folder. It is read in `.onInit` (the default
+  folder of the next install), by the reinstall page (the folder it hands the old uninstaller as `_?=`) and written
+  by every install. The template deletes it only with the "delete app data" box, which a silent uninstall never ticks;
+- nothing else: not the Start menu folder (`startMenuFolder` is unset, the shortcut is `Kladde.lnk` in Programs), not the
+  updater's path.
+
+An update (`/P /UPDATE`, what tauri-plugin-updater runs) or a silent install over an older version does not run the old
+uninstaller at all: the new files go over the old ones, so the "Open with" registrations stay. Only the interactive
+reinstall page uninstalls first (it is the default there), and that is the path that needs the folder from the key.
+
+Changing the publisher therefore moves the folder key. `installer-hooks.nsh` hands it over (the names are written out
+there because the hooks file comes before the template's definitions; `tests/unit/installer-config.test.mjs` pins them):
+at the first page and again as the first section (silent installs skip pages) the old key's folder is copied to the new
+key and becomes the default folder unless one was chosen with `/D=`; after the install the old key (and its parent when
+empty) is deleted; the uninstaller removes both keys. The upgrade scenarios of `check-installer.ps1` prove it on a
+runner: default folder through `/P /UPDATE` and `/S`, and a custom folder. The interactive reinstall page has no check.
+The hand-over can be dropped once nobody runs v0.13.0 or older any more.
 
 ## Windows, WebView2 and Tauri pitfalls
 
