@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.12.0.schema.json
+
+PackageIdentifier: LukasDoubleU.Kladde
+PackageVersion: 0.13.0
+PackageLocale: en-US
+Publisher: LukasDoubleU
+PublisherUrl: https://github.com/LukasDoubleU
+PublisherSupportUrl: https://github.com/LukasDoubleU/Kladde/issues
+PackageName: Kladde
+PackageUrl: https://github.com/LukasDoubleU/Kladde
+License: MIT
+LicenseUrl: https://github.com/LukasDoubleU/Kladde/blob/HEAD/LICENSE
+ShortDescription: A lightweight text editor for Windows with first-class Markdown.
+Description: |-
+  Kladde is a lightweight Notepad++-style text editor for Windows with first-class Markdown: single files in tabs,
+  no project tree, no Git, no language servers. It opens anything you throw at it, starts in a fraction of a
+  second and never loses what you typed (unsaved text survives crashes and restarts). It has syntax
+  highlighting for about 145 languages, multiple cursors, regex find and replace, a side-by-side compare,
+  formatters (JSON, XML, SQL, Prettier languages), a live Markdown preview with math and Mermaid, a large file
+  viewer and optional spell and grammar checking.
+Moniker: kladde
+Tags:
+- editor
+- markdown
+- notepad
+- notepad-plus-plus
+- text
+- text-editor
+- tauri
+ReleaseNotesUrl: https://github.com/LukasDoubleU/Kladde/releases/tag/v0.13.0
+ManifestType: defaultLocale
+ManifestVersion: 1.12.0

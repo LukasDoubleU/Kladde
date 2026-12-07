@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+
+PackageIdentifier: LukasDoubleU.Kladde
+PackageVersion: 0.13.0
+InstallerType: nullsoft
+Scope: user
+InstallModes:
+- interactive
+- silent
+- silentWithProgress
+InstallerSwitches:
+  Silent: /S
+  SilentWithProgress: /S
+  InstallLocation: /D=<INSTALLPATH>
+# Kladde updates itself (built-in updater, which runs this same installer over the old version). The installer
+# already upgrades in place (it runs the old uninstaller with /UPDATE and keeps the user's registrations), so
+# winget must not uninstall the previous version first (that would drop the "Open with" registrations).
+UpgradeBehavior: install
+MinimumOSVersion: 10.0.17763.0
+ReleaseDate: 2026-11-28
+# The Tauri NSIS installer names its uninstall key (HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall) after
+# the product, not a GUID, and writes DisplayName, Publisher (taken from the app identifier, hence "github") and
+# DisplayVersion into it. These are the values the installer writes (komac reads them from the NSIS script).
+ProductCode: Kladde
+AppsAndFeaturesEntries:
+- DisplayName: Kladde
+  Publisher: github
+  DisplayVersion: 0.13.0
+  ProductCode: Kladde
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/LukasDoubleU/Kladde/releases/download/v0.13.0/Kladde_0.13.0_x64-setup.exe
+  InstallerSha256: DA3CA3395BECD7AA3F8A69F9936A56E359541948C5D262BA034C256188806F37
+ManifestType: installer
+ManifestVersion: 1.12.0
