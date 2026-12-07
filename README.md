@@ -19,7 +19,7 @@
 Kladde is a text editor for Windows that opens quickly, opens anything, and never loses what you typed. It is for the
 files you edit in a plain editor every day: notes, Markdown, logs, configuration, scripts, a bit of code. It
 highlights about 145 languages, handles any encoding and multi-gigabyte logs, and edits Markdown formatted, like in
-Obsidian, while the file stays plain Markdown. It is a single small program (the installer is about 5 MB); closing the
+Obsidian, while the file stays plain Markdown. It is a single small program (the installer is about 7 MB); closing the
 window never asks, and every tab, saved or not, is there at the next start.
 
 **It is:** single files in tabs, a command palette for everything, keyboard-driven but fully usable with the mouse,
