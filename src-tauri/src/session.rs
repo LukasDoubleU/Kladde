@@ -61,6 +61,13 @@ pub fn config_dir(app: &AppHandle) -> Result<PathBuf, String> {
 /// between the two writes of a session save so a test can kill Kladde inside it (see `writeSession`).
 pub const SESSION_DELAY_ENV: &str = "KLADDE_SESSION_DELAY_MS";
 pub const BACKUP_DELAY_ENV: &str = "KLADDE_BACKUP_DELAY_MS";
+/// Test hook: wait this many milliseconds in every change check of the open tabs (`stat_files`), like a
+/// network share that does not answer.
+pub const STAT_DELAY_ENV: &str = "KLADDE_STAT_DELAY_MS";
+
+pub fn stat_delay() {
+    test_delay(STAT_DELAY_ENV);
+}
 
 /// Honored only in an isolated profile: a normal run never waits on its own data.
 fn delay_for(isolated: bool, value: Option<String>) -> Option<Duration> {

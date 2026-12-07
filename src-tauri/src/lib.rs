@@ -14,16 +14,28 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_window_state::StateFlags;
 
-/// Turns command line arguments into absolute file paths.
+/// Turns command line arguments into absolute file paths. An absolute path is kept as it is: making it absolute
+/// again (`GetFullPathNameW`) would drop a trailing dot or space of its name and so name another file.
 fn paths_from_args(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<String> {
     args.into_iter()
         .filter(|a| !a.starts_with('-'))
         .map(|a| {
             let p = PathBuf::from(&a);
-            let p = if p.is_absolute() { p } else { cwd.join(p) };
+            if p.is_absolute() {
+                return a;
+            }
+            let p = cwd.join(p);
             std::path::absolute(&p).unwrap_or(p).to_string_lossy().to_string()
         })
         .collect()
+}
+
+/// Runs blocking file I/O on the blocking pool. A user's file may be on a network share that takes 20 s to
+/// answer (or a cloud file that downloads first): on one of the async runtime's few worker threads, a handful
+/// of such calls (the 2 s change check of a tab) would starve every other command, the session and backup
+/// writes of hot exit included.
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())
 }
 
 /// Frontend errors end up on stderr, visible when running a debug build from a console.
@@ -124,14 +136,14 @@ fn initial_paths() -> Vec<String> {
 
 #[tauri::command]
 async fn read_file(path: String, encoding: Option<String>) -> Result<files::FileContent, String> {
-    files::read(Path::new(&path), encoding.as_deref())
+    blocking(move || files::read(&files::fs_path(Path::new(&path)), encoding.as_deref())).await?
 }
 
 /// The raw bytes of a document for the viewer, as a binary response (an `ArrayBuffer` in the page, no JSON
 /// number array). Refuses files above `files::MAX_DOCUMENT_BYTES`.
 #[tauri::command]
 async fn read_document(path: String) -> Result<tauri::ipc::Response, files::DocumentReadError> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || files::read_limited(Path::new(&path), files::MAX_DOCUMENT_BYTES))
+    let bytes = tauri::async_runtime::spawn_blocking(move || files::read_limited(&files::fs_path(Path::new(&path)), files::MAX_DOCUMENT_BYTES))
         .await
         .map_err(|e| files::DocumentReadError { kind: "io", message: e.to_string(), size: 0 })??;
     Ok(tauri::ipc::Response::new(bytes))
@@ -139,7 +151,7 @@ async fn read_document(path: String) -> Result<tauri::ipc::Response, files::Docu
 
 #[tauri::command]
 async fn write_file(path: String, text: String, encoding: String, bom: bool, eol: String) -> Result<u64, String> {
-    files::write(Path::new(&path), &text, &encoding, bom, &eol)
+    blocking(move || files::write(&files::fs_path(Path::new(&path)), &text, &encoding, bom, &eol)).await?
 }
 
 /// Writes binary data such as a pasted image, creating missing parent folders.
@@ -147,11 +159,14 @@ async fn write_file(path: String, text: String, encoding: String, bom: bool, eol
 async fn write_binary(path: String, base64: String) -> Result<(), String> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(base64).map_err(|e| e.to_string())?;
-    let path = Path::new(&path);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    std::fs::write(path, bytes).map_err(|e| e.to_string())
+    blocking(move || {
+        let path = files::fs_path(Path::new(&path));
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, bytes).map_err(|e| files::describe_write_error(&e, &path))
+    })
+    .await?
 }
 
 /// Moves a tab's file to the Recycle Bin and returns the id that `recycle_restore` takes. Only ever recycles: when
@@ -175,13 +190,18 @@ async fn recycle_restore(id: u32, state: State<'_, recycle::Recycler>) -> Result
 }
 
 #[tauri::command]
-async fn stat_file(path: String) -> files::FileStat {
-    files::stat(Path::new(&path))
+async fn stat_file(path: String) -> Result<files::FileStat, String> {
+    blocking(move || files::stat(&files::fs_path(Path::new(&path)))).await
 }
 
+/// The change check of open tabs (on focus, and every 2 s for the active tab).
 #[tauri::command]
-async fn stat_files(paths: Vec<String>) -> Vec<files::FileStat> {
-    paths.iter().map(|p| files::stat(Path::new(p))).collect()
+async fn stat_files(paths: Vec<String>) -> Result<Vec<files::FileStat>, String> {
+    blocking(move || {
+        session::stat_delay();
+        paths.iter().map(|p| files::stat(&files::fs_path(Path::new(p)))).collect()
+    })
+    .await
 }
 
 /// Resolves what a Kladde killed inside a save left next to the files of the session (`files::finish_interrupted_save`).
@@ -191,7 +211,7 @@ async fn stat_files(paths: Vec<String>) -> Vec<files::FileStat> {
 async fn finish_interrupted_saves(paths: Vec<String>) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
         for path in paths {
-            if let Err(e) = files::finish_interrupted_save(Path::new(&path)) {
+            if let Err(e) = files::finish_interrupted_save(&files::fs_path(Path::new(&path))) {
                 eprintln!("Could not finish an interrupted save of {path}: {e}");
             }
         }
@@ -202,7 +222,8 @@ async fn finish_interrupted_saves(paths: Vec<String>) -> Result<(), String> {
 
 #[tauri::command]
 async fn large_open(path: String, state: State<'_, large::LargeFiles>) -> Result<large::LargeOpened, String> {
-    state.open(Path::new(&path))
+    let large = state.inner().clone();
+    blocking(move || large.open(&files::fs_path(Path::new(&path)))).await?
 }
 
 #[tauri::command]
@@ -290,7 +311,8 @@ async fn large_save(
     let dir = session::backup_dir(&app)?;
     let tab = session::check_name(&tab)?.to_string();
     let files = state.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || files.save(id, path.as_deref().map(Path::new), Some((&dir, &tab))))
+    let path = path.map(|p| files::fs_path(Path::new(&p)));
+    tauri::async_runtime::spawn_blocking(move || files.save(id, path.as_deref(), Some((&dir, &tab))))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -845,6 +867,17 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn command_line_paths_keep_their_names() {
+        let cwd = Path::new(r"C:\work");
+        let args = [r"C:\notes\todo.", "-x", r"draft.txt", r"..\other.md", r"\\server\share\a b.txt"].map(String::from);
+        assert_eq!(
+            paths_from_args(args, cwd),
+            [r"C:\notes\todo.", r"C:\work\draft.txt", r"C:\other.md", r"\\server\share\a b.txt"]
+        );
+    }
 
     #[test]
     fn the_document_cleaning_is_only_switched_off_in_an_isolated_profile() {

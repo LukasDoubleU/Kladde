@@ -123,6 +123,12 @@ pub struct Recycler(Arc<Mutex<Inner>>);
 impl Recycler {
     /// Moves the file to the Recycle Bin and returns the id for `restore`. Nothing is deleted when it fails.
     pub fn recycle(&self, backend: &Backend, path: &Path) -> Result<u32, String> {
+        // The shell parses the path the Win32 way, which would hand it another file (`notes.` is `notes`).
+        if crate::files::win32_renames(path) {
+            return Err("Windows would take this file's name for another one (a trailing dot or space, or a device \
+                        name such as NUL), so Kladde does not move it to the Recycle Bin."
+                .into());
+        }
         let entry = match backend {
             Backend::Refused(message) => return Err((*message).into()),
             Backend::Folder(dir) => recycle_into_folder(dir, path)?,

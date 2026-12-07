@@ -29,7 +29,10 @@
 //!
 //! Lines: a file that ends with a line break has an empty last line, like in the editor.
 
-use crate::files::{detect_eol, encode_text, guess_encoding, mtime_ms, sniff_bom, sniff_flags, swap_in, write_atomic, SNIFF_LEN};
+use crate::files::{
+    check_writable, describe_read_error, describe_write_error, detect_eol, encode_text, guess_encoding, mtime_ms, sniff_bom,
+    sniff_flags, swap_in, write_atomic, SNIFF_LEN,
+};
 use crate::pieces::{EditKind, PieceTable, Replace, Source};
 use base64::Engine;
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE, UTF_8};
@@ -1081,19 +1084,21 @@ impl LargeFile {
         };
         if let Err(e) = self.stream_to(edits.as_ref().map(|e| &e.table), tail, &tmp) {
             let _ = fs::remove_file(&tmp);
-            return Err(format!("Could not write a temporary file next to {name}: {e}"));
+            return Err(format!("Could not write a temporary file next to {name}: {}", describe_write_error(&e, target)));
         }
         let dirty = edits.as_ref().is_some_and(|e| e.table.is_modified());
         drop(edits);
         // The guard denies writing, which the replacement needs.
         *self.guard.lock().unwrap() = None;
-        // Like `write_safely`, but when the swap fails the finished temporary file is renamed over the target
-        // (without the old file's metadata) instead of being written again.
-        let swapped = swap_in(target, &tmp).or_else(|e| if tmp.exists() { fs::rename(&tmp, target) } else { Err(e) });
+        // Like `write_safely`, a file this user may not write (or another program holds) is refused; when the swap
+        // fails the finished temporary file is renamed over the target (without the old file's metadata) instead
+        // of being written again.
+        let swapped = check_writable(target)
+            .and_then(|()| swap_in(target, &tmp).or_else(|e| if tmp.exists() { fs::rename(&tmp, target) } else { Err(e) }));
         if let Err(e) = swapped {
             let _ = fs::remove_file(&tmp);
             self.update_guard(dirty);
-            return Err(format!("Could not replace {name}: {e}"));
+            return Err(describe_write_error(&e, target));
         }
         Ok(index)
     }
@@ -1251,8 +1256,8 @@ struct Opening {
 
 impl LargeFiles {
     pub fn open(&self, path: &Path) -> Result<LargeOpened, String> {
-        let file = File::open(path).map_err(|e| e.to_string())?;
-        let meta = file.metadata().map_err(|e| e.to_string())?;
+        let file = File::open(path).map_err(|e| describe_read_error(&e))?;
+        let meta = file.metadata().map_err(|e| describe_read_error(&e))?;
         let size = meta.len();
 
         let mut head = vec![0u8; (size.min(1 << 20)) as usize];
@@ -1812,6 +1817,33 @@ mod tests {
         assert_eq!(std::fs::read(&target).unwrap(), b"a\nbc\n");
         assert!(!files.info(saved.id).unwrap().dirty);
         files.close(saved.id);
+    }
+
+    /// A read-only original is not replaced (the swap or the rename would get around the attribute) and the edits
+    /// stay, so the save can be repeated once the attribute is cleared.
+    #[test]
+    fn a_read_only_original_is_not_saved_and_keeps_the_edits() {
+        let path = temp("read-only.log");
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, "a\nb\n").unwrap();
+        let mut permissions = std::fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&path, permissions.clone()).unwrap();
+        let files = LargeFiles::default();
+        let (id, file) = open(&files, &path);
+        insert(&file, 1, 1, "c");
+        let err = files.save(id, None, None).err().unwrap();
+        assert!(err.contains("read-only"), "{err}");
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\nb\n");
+        assert!(!path.with_file_name(".read-only.log.kladde-save").exists());
+        assert!(files.info(id).unwrap().dirty);
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(&path, permissions).unwrap();
+        let saved = files.save(id, None, None).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"a\nbc\n");
+        files.close(saved.id);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

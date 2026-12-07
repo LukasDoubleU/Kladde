@@ -167,8 +167,8 @@ pub fn detect_eol(text: &str) -> &'static str {
 }
 
 pub fn read(path: &Path, forced_encoding: Option<&str>) -> Result<FileContent, String> {
-    let bytes = fs::read(path).map_err(|e| e.to_string())?;
-    let meta = fs::metadata(path).map_err(|e| e.to_string())?;
+    let bytes = fs::read(path).map_err(|e| describe_read_error(&e))?;
+    let meta = fs::metadata(path).map_err(|e| describe_read_error(&e))?;
 
     let bom = sniff_bom(&bytes);
     let (encoding, bom_len) = match forced_encoding {
@@ -275,38 +275,262 @@ pub fn write(path: &Path, text: &str, encoding: &str, bom: bool, eol: &str) -> R
     let body = encode_text(text, enc, eol)?;
     let out = if bom { [bom_of(enc), &body].concat() } else { body };
 
-    write_safely(path, &out).map_err(|e| e.to_string())?;
+    write_safely(path, &out).map_err(|e| describe_write_error(&e, path))?;
     let meta = fs::metadata(path).map_err(|e| e.to_string())?;
     Ok(mtime_ms(&meta))
 }
 
+/// Windows error codes that get a message of their own (`describe_write_error`, `describe_read_error`).
+const ERROR_ACCESS_DENIED: i32 = 5;
+const ERROR_WRITE_PROTECT: i32 = 19;
+const ERROR_SHARING_VIOLATION: i32 = 32;
+const ERROR_LOCK_VIOLATION: i32 = 33;
+const ERROR_HANDLE_DISK_FULL: i32 = 39;
+const ERROR_DISK_FULL: i32 = 112;
+const ERROR_DISK_QUOTA_EXCEEDED: i32 = 1295;
+const ERROR_NOT_ENOUGH_QUOTA: i32 = 1816;
+const NETWORK_ERRORS: [i32; 7] = [
+    51,   // ERROR_REM_NOT_LIST
+    53,   // ERROR_BAD_NETPATH
+    59,   // ERROR_UNEXP_NET_ERR
+    64,   // ERROR_NETNAME_DELETED
+    67,   // ERROR_BAD_NET_NAME
+    121,  // ERROR_SEM_TIMEOUT
+    1231, // ERROR_NETWORK_UNREACHABLE
+];
+
+/// What the user reads when a save failed: what happened and what to do, followed by the system's own words.
+/// Every way `write_safely` fails leaves the file as it was, except a failure in the middle of its last resort
+/// (writing in place, see there), so the message does not promise more than that the text is still in the tab.
+pub fn describe_write_error(e: &std::io::Error, path: &Path) -> String {
+    let code = e.raw_os_error().unwrap_or(0);
+    let what = match code {
+        ERROR_ACCESS_DENIED if fs::metadata(path).is_ok_and(|m| m.permissions().readonly()) => {
+            "The file is read-only (its read-only attribute is set). Use Save As to save it under another name, \
+             or clear the attribute in the file's properties and save again."
+        }
+        ERROR_ACCESS_DENIED => {
+            "You have no permission to change this file or its folder. Use Save As to save it somewhere else."
+        }
+        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => {
+            "Another program has the file open and does not allow changes. Close it there and save again, or use \
+             Save As."
+        }
+        ERROR_DISK_FULL | ERROR_HANDLE_DISK_FULL | ERROR_DISK_QUOTA_EXCEEDED | ERROR_NOT_ENOUGH_QUOTA => {
+            "There is not enough space on the drive. The file was not changed; free some space and save again, \
+             or use Save As to save it on another drive."
+        }
+        ERROR_WRITE_PROTECT => "The drive is write-protected. Use Save As to save the file somewhere else.",
+        c if NETWORK_ERRORS.contains(&c) => {
+            "The network location cannot be reached. Save again once it is back, or use Save As."
+        }
+        _ => return format!("{e}. Your text is still in the tab."),
+    };
+    format!("{what} ({e})")
+}
+
+/// Like `describe_write_error`, for opening and reading a file.
+pub fn describe_read_error(e: &std::io::Error) -> String {
+    let what = match e.raw_os_error().unwrap_or(0) {
+        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => {
+            "Another program has the file open and does not allow reading it. Close it there and try again."
+        }
+        ERROR_ACCESS_DENIED => "You have no permission to read this file.",
+        c if NETWORK_ERRORS.contains(&c) => "The network location cannot be reached.",
+        _ => return e.to_string(),
+    };
+    format!("{what} ({e})")
+}
+
+/// The path Kladde hands to the file system for a path from the page or the command line: on Windows the
+/// `\\?\` form of an absolute path, with `.` and `..` resolved by hand, the way the path reads.
+///
+/// Win32 path parsing changes some names before the file system sees them: a trailing dot or space is dropped
+/// (`notes.` opened `notes`, and a save wrote that other file) and a name like `nul` means the device (a save
+/// "succeeded" into nothing). The `\\?\` form skips that parsing, so the file whose name the path spells is the
+/// one read and written. It also lifts the 260-character limit for the calls that do not do this themselves
+/// (`ReplaceFileW` in `replace_file`). Paths of other shapes (relative, drive-relative, already `\\?\`, devices)
+/// are left as they are.
+#[cfg(windows)]
+pub fn fs_path(path: &Path) -> std::path::PathBuf {
+    use std::ffi::OsString;
+    use std::path::{Component, Prefix};
+    let mut components = path.components();
+    let Some(Component::Prefix(prefix)) = components.next() else { return path.to_path_buf() };
+    let mut out = OsString::from(r"\\?\");
+    match prefix.kind() {
+        Prefix::Disk(drive) => out.push(format!("{}:", drive as char)),
+        Prefix::UNC(server, share) => {
+            out.push(r"UNC\");
+            out.push(server);
+            out.push(r"\");
+            out.push(share);
+        }
+        _ => return path.to_path_buf(),
+    }
+    if components.next() != Some(Component::RootDir) {
+        return path.to_path_buf();
+    }
+    let mut names = Vec::new();
+    for component in components {
+        match component {
+            Component::Normal(name) => names.push(name),
+            Component::ParentDir => {
+                names.pop();
+            }
+            Component::CurDir => {}
+            _ => return path.to_path_buf(),
+        }
+    }
+    for name in names {
+        out.push(r"\");
+        out.push(name);
+    }
+    if out.to_string_lossy().ends_with(':') {
+        out.push(r"\");
+    }
+    out.into()
+}
+
+/// Whether Win32 path parsing reads `path` as another file than its names spell: a name with a trailing dot or
+/// space (dropped), or a DOS device name (`nul`, `con.txt`: the device, on Windows 10 also with an extension).
+/// Kladde's own file I/O avoids that with `fs_path`; APIs that parse paths themselves (the shell) cannot.
+pub fn win32_renames(path: &Path) -> bool {
+    const DEVICES: [&str; 6] = ["con", "prn", "aux", "nul", "com", "lpt"];
+    path.components().any(|component| {
+        let std::path::Component::Normal(name) = component else { return false };
+        let name = name.to_string_lossy().to_ascii_lowercase();
+        let stem = name.split('.').next().unwrap_or("").trim_end();
+        let device = match stem.len() {
+            3 => DEVICES[..4].contains(&stem),
+            4 => DEVICES[4..].contains(&&stem[..3]) && stem.as_bytes()[3].is_ascii_digit(),
+            _ => false,
+        };
+        device || name.ends_with('.') || name.ends_with(' ')
+    })
+}
+
+#[cfg(not(windows))]
+pub fn fs_path(path: &Path) -> std::path::PathBuf {
+    path.to_path_buf()
+}
+
 /// Writes a file so that a crash or power loss never leaves it half-written: the bytes go to a
 /// temporary file next to it, which then replaces the original (`swap_in`). On Windows, ReplaceFileW keeps the
-/// original's attributes, permissions and creation time. Where no temporary file can be created
-/// (e.g. a folder that only allows writing existing files) or the swap fails, it falls back to writing in place.
+/// original's attributes, permissions and creation time.
+///
+/// Refused up front, with the original untouched: a file this user may not write (the read-only attribute, an
+/// ACL) and one that another program holds without sharing write access. The swap alone would get around the
+/// first (replacing a file only needs the right to delete it) and fail late on the second.
+///
+/// A temporary file that cannot be written completely (a full disk, a quota, a network error) fails the save
+/// and leaves the original alone: writing in place then would most likely fail the same way, half way through
+/// the user's file. Only where no temporary file can be created at all (a folder that only allows writing
+/// existing files) or the swap fails (a file system without `ReplaceFileW`, a program that shares writing but
+/// not deleting) does it write in place (`write_in_place`), giving up atomicity and metadata for the text.
 pub fn write_safely(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
+    write_safely_with(path, bytes, test_free_space())
+}
+
+/// `write_safely` on a drive with `free` bytes of space left (`None`: as much as the drive has). A test hook:
+/// a real full disk cannot be made without administrator rights.
+fn write_safely_with(path: &Path, bytes: &[u8], free: Option<u64>) -> std::io::Result<()> {
     // Follow symlinks, so the link stays a link and its target gets the new content.
     let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    check_writable(&target)?;
     let Some(tmp) = sibling(&target, SAVE_SUFFIX) else {
-        return fs::write(&target, bytes);
+        return write_in_place(&target, bytes, free);
     };
-    let written = fs::File::create(&tmp).and_then(|mut file| {
-        file.write_all(bytes)?;
-        file.sync_all()
-    });
-    if written.is_err() {
+    let Ok(mut file) = fs::File::create(&tmp) else {
+        return write_in_place(&target, bytes, free);
+    };
+    if let Err(e) = write_limited(&mut file, bytes, free).and_then(|()| file.sync_all()) {
+        drop(file);
         let _ = fs::remove_file(&tmp);
-        return fs::write(&target, bytes);
+        return Err(e);
     }
-    // A failed swap leaves the target with its old content (or absent, when even the old file could not be put
-    // back), so the bytes are written once more, in place: the user's text is worth more than the metadata
-    // and the atomicity that this last resort gives up.
-    if swap_in(&target, &tmp).is_err() {
+    drop(file);
+    if let Err(e) = swap_in(&target, &tmp) {
+        if !target.exists() {
+            // The old file could not even be put back (it waits under `.kladde-old` for the next start): the
+            // finished new one takes its name, or stays where it is for `finish_interrupted_save`.
+            return fs::rename(&tmp, &target).map_err(|_| e);
+        }
         let _ = fs::remove_file(&tmp);
-        return fs::write(&target, bytes);
+        return write_in_place(&target, bytes, free);
     }
     Ok(())
+}
+
+/// Fails like the save would when `target` may not be written: no permission (ACL or read-only attribute,
+/// `ERROR_ACCESS_DENIED`) or another program holds it without sharing write access (`ERROR_SHARING_VIOLATION`).
+/// Opening for writing changes nothing; a file that is not there yet passes.
+pub fn check_writable(target: &Path) -> std::io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Share everything: only the other program's sharing decides, not this handle's.
+        options.share_mode(0x1 | 0x2 | 0x4);
+    }
+    match options.open(target) {
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// The last resort of `write_safely`: the bytes go into the existing file. It is opened without truncating
+/// (which also works for hidden and system files), grown to the new size before the first byte is written, so a
+/// full disk fails before anything of the old content is overwritten, then written and cut to its length.
+fn write_in_place(target: &Path, bytes: &[u8], free: Option<u64>) -> std::io::Result<()> {
+    let mut file = match fs::OpenOptions::new().write(true).open(target) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(target)?;
+            if let Err(e) = write_limited(&mut file, bytes, free).and_then(|()| file.sync_all()) {
+                drop(file);
+                let _ = fs::remove_file(target);
+                return Err(e);
+            }
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    let old_len = file.metadata()?.len();
+    let new_len = bytes.len() as u64;
+    if new_len > old_len {
+        if free.is_some_and(|free| new_len - old_len > free) {
+            return Err(std::io::Error::from_raw_os_error(ERROR_DISK_FULL));
+        }
+        file.set_len(new_len)?;
+    }
+    // The space is claimed: overwriting it uses none.
+    write_limited(&mut file, bytes, None)?;
+    file.set_len(new_len)?;
+    file.sync_all()
+}
+
+/// `write_all`, failing like a full disk after `free` bytes.
+fn write_limited(file: &mut fs::File, bytes: &[u8], free: Option<u64>) -> std::io::Result<()> {
+    use std::io::Write;
+    match free {
+        Some(free) if (bytes.len() as u64) > free => {
+            file.write_all(&bytes[..free as usize])?;
+            Err(std::io::Error::from_raw_os_error(ERROR_DISK_FULL))
+        }
+        _ => file.write_all(bytes),
+    }
+}
+
+/// Test hook (isolated profile only): the free space in bytes that saving a user's file sees, so an end-to-end
+/// test can fill the disk without filling it.
+pub const DISK_FREE_ENV: &str = "KLADDE_TEST_DISK_FREE";
+
+fn test_free_space() -> Option<u64> {
+    crate::session::isolated_profile()?;
+    std::env::var(DISK_FREE_ENV).ok()?.trim().parse().ok()
 }
 
 /// The suffixes of the two files that a save of a user's file leaves next to it while it runs (see `swap_in`).
@@ -846,6 +1070,247 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"still hidden");
         assert_ne!(fs::metadata(&path).unwrap().file_attributes() & HIDDEN, 0);
         std::process::Command::new("attrib").arg("-h").arg(&path).status().unwrap();
+    }
+
+    /// Runs `icacls <path> <args>` (SIDs only, so no account name is involved); false when it failed.
+    #[cfg(windows)]
+    fn icacls(path: &Path, args: &[&str]) -> bool {
+        std::process::Command::new("icacls").arg(path).args(args).output().is_ok_and(|o| o.status.success())
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_read_only_file_is_not_saved_and_says_why() {
+        let dir = save_dir("read-only");
+        let path = dir.join("doc.txt");
+        fs::write(&path, b"old").unwrap();
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions.clone()).unwrap();
+        let err = write(&path, "new", "UTF-8", false, "LF").unwrap_err();
+        assert!(err.contains("read-only"), "{err}");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        assert_eq!(names(&dir), ["doc.txt"]);
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        fs::set_permissions(&path, permissions).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Replacing a file only needs the right to delete it, so without the check the swap would save a file whose
+    /// ACL denies writing.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_without_write_permission_is_not_saved() {
+        let dir = save_dir("no-write");
+        let path = dir.join("doc.txt");
+        fs::write(&path, b"old").unwrap();
+        // Everyone (S-1-1-0) may not write the data; the owner can still change the ACL back.
+        assert!(icacls(&path, &["/deny", "*S-1-1-0:(WD,AD)"]));
+        let err = write(&path, "new", "UTF-8", false, "LF").unwrap_err();
+        assert!(err.contains("no permission"), "{err}");
+        assert!(icacls(&path, &["/remove:d", "*S-1-1-0"]));
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(names(&dir), ["doc.txt"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A folder that lets the user change its files but not create new ones: no temporary file, the save writes
+    /// in place, and a hidden system file stays one.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_without_create_permission_is_saved_in_place() {
+        use std::os::windows::fs::MetadataExt;
+        let dir = save_dir("no-create");
+        let path = dir.join("doc.txt");
+        fs::write(&path, b"old content, longer").unwrap();
+        std::process::Command::new("attrib").args(["+h", "+s"]).arg(&path).status().unwrap();
+        assert!(icacls(&dir, &["/deny", "*S-1-1-0:(WD)"]));
+        let result = write_safely(&path, b"new");
+        let grown = write_safely(&path, b"new content that is longer than before");
+        assert!(icacls(&dir, &["/remove:d", "*S-1-1-0"]));
+        result.unwrap();
+        grown.unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new content that is longer than before");
+        assert_eq!(fs::metadata(&path).unwrap().file_attributes() & 0x6, 0x6);
+        std::process::Command::new("attrib").args(["-h", "-s"]).arg(&path).status().unwrap();
+        assert_eq!(names(&dir), ["doc.txt"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_hidden_system_file_stays_hidden_and_system() {
+        use std::os::windows::fs::MetadataExt;
+        let dir = save_dir("hidden-system");
+        let path = dir.join("doc.txt");
+        fs::write(&path, b"old").unwrap();
+        std::process::Command::new("attrib").args(["+h", "+s"]).arg(&path).status().unwrap();
+        write_safely(&path, b"new").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+        assert_eq!(fs::metadata(&path).unwrap().file_attributes() & 0x6, 0x6);
+        // The last resort keeps them too.
+        write_in_place(&path, b"in place", None).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"in place");
+        assert_eq!(fs::metadata(&path).unwrap().file_attributes() & 0x6, 0x6);
+        std::process::Command::new("attrib").args(["-h", "-s"]).arg(&path).status().unwrap();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Word and Excel keep a document open with reading shared and writing denied.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_by_another_program_is_not_saved_and_says_why() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = save_dir("held");
+        let path = dir.join("doc.txt");
+        fs::write(&path, b"old").unwrap();
+        for share in [0, 0x1 /* FILE_SHARE_READ */] {
+            let held = fs::OpenOptions::new().read(true).share_mode(share).open(&path).unwrap();
+            let err = write(&path, "new", "UTF-8", false, "LF").unwrap_err();
+            assert!(err.contains("Another program"), "{err}");
+            drop(held);
+            assert_eq!(fs::read(&path).unwrap(), b"old");
+            assert_eq!(names(&dir), ["doc.txt"]);
+        }
+        // Held without any sharing, it cannot be read either, and the message says why.
+        let held = fs::OpenOptions::new().read(true).share_mode(0).open(&path).unwrap();
+        let err = read(&path, None).err().unwrap();
+        assert!(err.contains("Another program"), "{err}");
+        drop(held);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A full disk while the temporary file is written: the save fails and the original stays as it was. It used to
+    /// fall back to writing in place, which truncated the original and then ran out of space as well.
+    #[test]
+    fn a_full_disk_leaves_the_original_intact() {
+        let dir = save_dir("full");
+        let path = dir.join("doc.txt");
+        fs::write(&path, b"the original content").unwrap();
+        let err = write_safely_with(&path, b"a new content that does not fit", Some(8)).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(ERROR_DISK_FULL));
+        assert!(describe_write_error(&err, &path).contains("not enough space"));
+        assert_eq!(fs::read(&path).unwrap(), b"the original content");
+        assert_eq!(names(&dir), ["doc.txt"]);
+        // Nothing free at all, and a new file: nothing is left behind.
+        let fresh = dir.join("fresh.txt");
+        assert!(write_safely_with(&fresh, b"x", Some(0)).is_err());
+        assert_eq!(names(&dir), ["doc.txt"]);
+        // Writing in place claims the space first: growing fails before a byte changed, shrinking needs none.
+        assert!(write_in_place(&path, b"the original content, grown", Some(3)).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"the original content");
+        write_in_place(&path, b"shorter", Some(0)).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"shorter");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_free_space_hook_needs_an_isolated_profile() {
+        if crate::session::isolated_profile().is_none() {
+            assert_eq!(test_free_space(), None);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paths_reach_the_file_system_as_they_read() {
+        let p = |s: &str| fs_path(Path::new(s)).to_string_lossy().into_owned();
+        assert_eq!(p(r"C:\a\b.txt"), r"\\?\C:\a\b.txt");
+        assert_eq!(p("C:/a/./x/../b.txt"), r"\\?\C:\a\b.txt");
+        assert_eq!(p(r"C:\a\notes."), r"\\?\C:\a\notes.");
+        assert_eq!(p(r"C:\a\notes "), r"\\?\C:\a\notes ");
+        assert_eq!(p(r"C:\"), r"\\?\C:\");
+        assert_eq!(p(r"\\server\share\dir\nul"), r"\\?\UNC\server\share\dir\nul");
+        // Already verbatim, relative or drive-relative paths stay as they are.
+        assert_eq!(p(r"\\?\C:\a\b"), r"\\?\C:\a\b");
+        assert_eq!(p(r"a\b.txt"), r"a\b.txt");
+        assert_eq!(p(r"C:a.txt"), r"C:a.txt");
+    }
+
+    #[test]
+    fn names_win32_would_change_are_recognized() {
+        for renamed in [r"C:\a\notes.", r"C:\a\notes ", r"C:\a\NUL", r"C:\a\con.txt", r"C:\dir.\b.txt", r"C:\a\com1.log", r"C:\a\lpt9"] {
+            assert!(win32_renames(Path::new(renamed)), "{renamed}");
+        }
+        for plain in [r"C:\a\notes.txt", r"C:\a\console.txt", r"C:\a\nullable", r"C:\a\com.txt", r"C:\a\.gitignore", r"C:\a\com10"] {
+            assert!(!win32_renames(Path::new(plain)), "{plain}");
+        }
+    }
+
+    /// Names that Win32 path parsing changes: a trailing dot or space is dropped, `nul` is a device. Opened and
+    /// saved through `fs_path`, each is the file it names, and its neighbour without the dot is left alone.
+    #[cfg(windows)]
+    #[test]
+    fn names_windows_treats_specially_are_the_files_they_name() {
+        let dir = fs_path(&save_dir("special-names"));
+        fs::write(dir.join("notes"), b"the other file").unwrap();
+        for name in ["notes.", "notes ", "nul", "con.txt", "aux", "com1.log"] {
+            let real = dir.join(name);
+            fs::write(&real, b"own content").unwrap();
+            let plain = std::path::PathBuf::from(real.to_string_lossy().trim_start_matches(r"\\?\"));
+            let path = fs_path(&plain);
+            assert_eq!(read(&path, None).unwrap().text, "own content", "{name:?}");
+            assert!(stat(&path).exists, "{name:?}");
+            write(&path, &format!("saved {name}"), "UTF-8", false, "LF").unwrap();
+            assert_eq!(fs::read(&real).unwrap(), format!("saved {name}").as_bytes(), "{name:?}");
+            finish_interrupted_save(&path).unwrap();
+        }
+        assert_eq!(fs::read(dir.join("notes")).unwrap(), b"the other file");
+        assert_eq!(names(&dir), ["aux", "com1.log", "con.txt", "notes", "notes ", "notes.", "nul"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A path longer than MAX_PATH with Unicode and emoji in its names is read, saved and recovered.
+    #[test]
+    fn long_paths_with_unicode_names_work() {
+        let dir = save_dir("long");
+        let mut folder = dir.clone();
+        for i in 0..6 {
+            folder = folder.join(format!("Ordner mit Umlauten äöü und Emoji 😀 Nummer {i}"));
+        }
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("Notiz 📝 — 日本語.txt");
+        assert!(path.as_os_str().len() > 300);
+        fs::write(&path, b"old").unwrap();
+        for path in [path.clone(), fs_path(&path)] {
+            write(&path, "new 😀", "UTF-8", false, "LF").unwrap();
+            assert_eq!(read(&path, None).unwrap().text, "new 😀");
+            assert_eq!(names(&folder), ["Notiz 📝 — 日本語.txt"]);
+        }
+        fs::write(fs_path(&folder.join(".Notiz 📝 — 日本語.txt.kladde-old")), b"old").unwrap();
+        fs::remove_file(&path).unwrap();
+        finish_interrupted_save(&path).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A file on a network share, reached through the administrative share of this machine. Skipped where that
+    /// share is not available (it needs an administrator account).
+    #[cfg(windows)]
+    #[test]
+    fn a_file_on_a_unc_path_is_saved_with_its_attributes() {
+        use std::os::windows::fs::MetadataExt;
+        let dir = save_dir("unc");
+        let local = dir.join("doc.txt");
+        fs::write(&local, b"old").unwrap();
+        std::process::Command::new("attrib").arg("+h").arg(&local).status().unwrap();
+        let text = local.to_string_lossy().into_owned();
+        let unc = std::path::PathBuf::from(format!(r"\\localhost\{}${}", &text[..1], &text[2..]));
+        if !unc.exists() {
+            eprintln!("the administrative share is not available here, the test checked nothing");
+            let _ = fs::remove_dir_all(&dir);
+            return;
+        }
+        for path in [unc.clone(), fs_path(&unc)] {
+            write(&path, "new", "UTF-8", false, "LF").unwrap();
+            assert_eq!(read(&path, None).unwrap().text, "new");
+            assert_ne!(fs::metadata(&local).unwrap().file_attributes() & 0x2, 0);
+            assert_eq!(names(&dir), ["doc.txt"]);
+        }
+        std::process::Command::new("attrib").arg("-h").arg(&local).status().unwrap();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
