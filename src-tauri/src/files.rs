@@ -452,6 +452,40 @@ pub fn fs_path(path: &Path) -> std::path::PathBuf {
     out.into()
 }
 
+/// An absolute path with its `.` and `..` resolved by hand, the way the path reads, without asking Windows
+/// (`GetFullPathNameW` would also drop a trailing dot or space of a name). Other paths (relative, drive-relative,
+/// `\\?\` paths, where `.` is a name) are returned as they are.
+pub fn normalize_lexically(path: &Path) -> std::path::PathBuf {
+    use std::path::{Component, Prefix};
+    let mut components = path.components();
+    let mut out = std::path::PathBuf::new();
+    match components.next() {
+        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::UNC(..)) => {
+            out.push(prefix.as_os_str());
+            if components.next() != Some(Component::RootDir) {
+                return path.to_path_buf();
+            }
+            out.push(std::path::MAIN_SEPARATOR_STR);
+        }
+        Some(Component::RootDir) if cfg!(not(windows)) => out.push("/"),
+        _ => return path.to_path_buf(),
+    }
+    let mut names = Vec::new();
+    for component in components {
+        match component {
+            Component::Normal(name) => names.push(name),
+            Component::ParentDir => {
+                names.pop();
+            }
+            _ => {}
+        }
+    }
+    for name in names {
+        out.push(name);
+    }
+    out
+}
+
 /// Whether Win32 path parsing reads `path` as another file than its names spell: a name with a trailing dot or
 /// space (dropped), or a DOS device name (`nul`, `con.txt`: the device, on Windows 10 also with an extension).
 /// Kladde's own file I/O avoids that with `fs_path`; APIs that parse paths themselves (the shell) cannot.
@@ -543,9 +577,22 @@ pub fn check_writable(target: &Path) -> std::io::Result<()> {
 
 /// The last resort of `write_safely`: the bytes go into the existing file. It is opened without truncating
 /// (which also works for hidden and system files), grown to the new size before the first byte is written, so a
-/// full disk fails before anything of the old content is overwritten, then written and cut to its length.
+/// full disk fails before anything of the old content is overwritten, then written and cut to its length. A write
+/// that fails after that (an I/O or network error half way) puts the old bytes back, read before anything
+/// changed; when even that fails, the error says that the file may be incomplete.
 fn write_in_place(target: &Path, bytes: &[u8], free: Option<u64>) -> std::io::Result<()> {
-    let mut file = match fs::OpenOptions::new().write(true).open(target) {
+    write_in_place_with(target, bytes, free, |file, bytes| write_limited(file, bytes, None))
+}
+
+/// `write_in_place` with the write of the new bytes passed in, so a test can make it fail half way.
+fn write_in_place_with(
+    target: &Path,
+    bytes: &[u8],
+    free: Option<u64>,
+    write: impl Fn(&mut fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::{Read, Seek, SeekFrom, Write};
+    let mut file = match fs::OpenOptions::new().read(true).write(true).open(target) {
         Ok(file) => file,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let mut file = fs::OpenOptions::new().write(true).create_new(true).open(target)?;
@@ -558,18 +605,37 @@ fn write_in_place(target: &Path, bytes: &[u8], free: Option<u64>) -> std::io::Re
         }
         Err(e) => return Err(e),
     };
-    let old_len = file.metadata()?.len();
+    // The last resort only runs for files a text editor holds in memory anyway.
+    let mut old = Vec::new();
+    file.read_to_end(&mut old)?;
+    let old_len = old.len() as u64;
     let new_len = bytes.len() as u64;
     if new_len > old_len {
         if free.is_some_and(|free| new_len - old_len > free) {
             return Err(std::io::Error::from_raw_os_error(ERROR_DISK_FULL));
         }
+        // Fails without changing anything.
         file.set_len(new_len)?;
     }
     // The space is claimed: overwriting it uses none.
-    write_limited(&mut file, bytes, None)?;
-    file.set_len(new_len)?;
-    file.sync_all()
+    let written = file
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| write(&mut file, bytes))
+        .and_then(|()| file.set_len(new_len))
+        .and_then(|()| file.sync_all());
+    let Err(e) = written else { return Ok(()) };
+    let restored = file
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| file.write_all(&old))
+        .and_then(|()| file.set_len(old_len))
+        .and_then(|()| file.sync_all());
+    match restored {
+        Ok(()) => Err(e),
+        // Not the system error any more, so `describe_write_error` does not say that the file was not changed.
+        Err(again) => Err(std::io::Error::other(format!(
+            "{e} Putting the old content back failed as well ({again}), so the file may be incomplete"
+        ))),
+    }
 }
 
 /// `write_all`, failing like a full disk after `free` bytes.
@@ -1371,6 +1437,27 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"the original content");
         write_in_place(&path, b"shorter", Some(0)).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"shorter");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A write in place that fails half way (after the file was grown) puts the old bytes back, so "not changed"
+    /// stays true.
+    #[test]
+    fn a_write_in_place_that_fails_half_way_puts_the_old_content_back() {
+        use std::io::Write;
+        let dir = save_dir("in-place-fails");
+        let path = dir.join("doc.txt");
+        fs::write(&path, b"the old content").unwrap();
+        let half_then_fail = |file: &mut fs::File, bytes: &[u8]| {
+            file.write_all(&bytes[..bytes.len() / 2])?;
+            Err(std::io::Error::from_raw_os_error(ERROR_DISK_FULL))
+        };
+        for new in [&b"a longer new content that grows the file"[..], b"short"] {
+            let err = write_in_place_with(&path, new, None, half_then_fail).unwrap_err();
+            assert_eq!(err.raw_os_error(), Some(ERROR_DISK_FULL));
+            assert_eq!(fs::read(&path).unwrap(), b"the old content");
+        }
+        assert_eq!(names(&dir), ["doc.txt"]);
         let _ = fs::remove_dir_all(&dir);
     }
 

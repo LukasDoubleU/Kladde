@@ -14,15 +14,16 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_window_state::StateFlags;
 
-/// Turns command line arguments into absolute file paths. An absolute path is kept as it is: making it absolute
-/// again (`GetFullPathNameW`) would drop a trailing dot or space of its name and so name another file.
+/// Turns command line arguments into absolute file paths. An absolute path only gets its `.` and `..` resolved
+/// by hand (`files::normalize_lexically`), so one file is one tab: making it absolute again (`GetFullPathNameW`)
+/// would drop a trailing dot or space of its name and so name another file.
 fn paths_from_args(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<String> {
     args.into_iter()
         .filter(|a| !a.starts_with('-'))
         .map(|a| {
             let p = PathBuf::from(&a);
             if p.is_absolute() {
-                return a;
+                return files::normalize_lexically(&p).to_string_lossy().to_string();
             }
             let p = cwd.join(p);
             std::path::absolute(&p).unwrap_or(p).to_string_lossy().to_string()
@@ -753,7 +754,6 @@ fn show_window(window: tauri::WebviewWindow) -> Result<(), String> {
     window.set_focus().map_err(|e| e.to_string())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Where to get the WebView2 runtime (Microsoft's page with the Evergreen installers).
 const WEBVIEW2_DOWNLOAD: &str = "https://developer.microsoft.com/microsoft-edge/webview2/";
 
@@ -803,6 +803,7 @@ fn webview2_available() -> bool {
     false
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // The NSIS uninstaller runs this to remove the file associations before it deletes the exe. Handled
     // before anything else so a running instance (single-instance plugin) does not swallow it.
@@ -924,10 +925,28 @@ mod tests {
     #[test]
     fn command_line_paths_keep_their_names() {
         let cwd = Path::new(r"C:\work");
-        let args = [r"C:\notes\todo.", "-x", r"draft.txt", r"..\other.md", r"\\server\share\a b.txt"].map(String::from);
+        let args = [
+            r"C:\notes\todo.",
+            "-x",
+            r"draft.txt",
+            r"..\other.md",
+            r"\\server\share\a b.txt",
+            r"C:\notes\.\sub\..\todo.",
+            "C:/notes/x/../plan.md",
+            r"\\server\share\dir\..\c.txt",
+        ]
+        .map(String::from);
         assert_eq!(
             paths_from_args(args, cwd),
-            [r"C:\notes\todo.", r"C:\work\draft.txt", r"C:\other.md", r"\\server\share\a b.txt"]
+            [
+                r"C:\notes\todo.",
+                r"C:\work\draft.txt",
+                r"C:\other.md",
+                r"\\server\share\a b.txt",
+                r"C:\notes\todo.",
+                r"C:\notes\plan.md",
+                r"\\server\share\c.txt",
+            ]
         );
     }
 
