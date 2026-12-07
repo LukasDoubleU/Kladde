@@ -36,7 +36,7 @@
         {workspace.cursor.selected} selected{workspace.cursor.selections > 1 ? ` in ${workspace.cursor.selections}` : ""}
       </span>
     {/if}
-    <span class="dim">{workspace.cursor.lines.toLocaleString()} lines</span>
+    <span class="dim">{workspace.cursor.lines.toLocaleString()} {workspace.cursor.lines === 1 ? "line" : "lines"}</span>
     {#if tab.binary}<span class="warn" title="The file contains NUL bytes">binary</span>{:else if tab.lossy}<span class="warn" title="Some bytes are not valid in this encoding">invalid bytes</span>{/if}
     {#if workspace.isReadOnly(tab)}<span class="warn" title="Not a text file: Edit anyway lifts this">read-only</span>{/if}
   {:else if tab?.kind === "large" && tab.largeId === null}
@@ -44,7 +44,7 @@
   {:else if tab?.kind === "large"}
     <span>Ln {workspace.cursor.line.toLocaleString()}, Col {workspace.cursor.col}</span>
     <span>
-      {workspace.largeStatus.lines.toLocaleString()} lines{workspace.largeStatus.done ? "" : " (indexing…)"}
+      {workspace.largeStatus.lines.toLocaleString()} {workspace.largeStatus.lines === 1 ? "line" : "lines"}{workspace.largeStatus.done ? "" : " (indexing…)"}
     </span>
     <span class="dim">{formatSize(workspace.largeStatus.size || tab.size)}</span>
     {#if workspace.isReadOnly(tab)}<span class="warn" title="Not a text file: Edit anyway lifts this">read-only</span>{/if}
