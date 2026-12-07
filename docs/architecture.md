@@ -48,7 +48,9 @@ Key mechanisms:
   tells the user on opening, because a save of edits writes the dominant one (`eol`) everywhere (an unchanged tab
   writes nothing).
   The large viewer reports both for the first megabyte it reads anyway (`files::sniff_flags`, a streaming
-  decode so a character cut by the end of the sample is not counted).
+  decode so a character cut by the end of the sample is not counted). A UTF-16 file of odd length is lossy there
+  too: the document is a whole number of 2-byte units, so a save would drop the last byte (a large file without a
+  BOM is detected as UTF-16 from its first megabyte, which cannot see the odd length).
 - **Crash-safe saving (`write_safely`, `files::swap_in`):** write a temporary `.<name>.kladde-save` next to the file,
   `fsync`, then `ReplaceFileW`, which keeps attributes, ACLs and creation time (a hidden file stays hidden).
   Symlinks are resolved first. `ReplaceFileW` is not one step, though: it moves the old file away before it renames
@@ -65,7 +67,8 @@ Key mechanisms:
   original stays (issue #35; it used to truncate the original and then run out of space). The in-place write
   (`write_in_place`) opens without truncating (which also works for hidden and system files), grows the file to its
   new size before the first byte is written (a full disk fails there, before anything is overwritten), writes and
-  cuts. Before any of this, `check_writable` opens the target for writing (sharing everything) and fails the save
+  cuts. It reads the old bytes first and puts them back when the write fails half way; when even that fails, the
+  error says that the file may be incomplete instead of "not changed". Before any of this, `check_writable` opens the target for writing (sharing everything) and fails the save
   when that fails: the read-only attribute and an ACL that denies writing (the swap only needs the right to delete,
   so it would have replaced such a file), and a file that another program holds without sharing write access (Word,
   Excel). The large save does the same check after its temporary file is written. The large save renames the
@@ -79,7 +82,8 @@ Key mechanisms:
   path into its `\\?\` form, with `.` and `..` resolved by hand. Win32 path parsing would drop a trailing dot or
   space (`notes.` opened `notes`, and a save wrote that other file) and turn `nul` into the device (a save
   "succeeded" into nothing); it also lifts the 260-character limit for raw API calls (`ReplaceFileW`). Command line
-  paths that are already absolute are kept as they are (`std::path::absolute` would drop the dot). The page keeps
+  paths that are already absolute only get `.` and `..` resolved by hand (`files::normalize_lexically`;
+  `std::path::absolute` would drop the dot), so one file is one tab. The page keeps
   the path as the user sees it. What the shell parses itself cannot get the `\\?\` form: the Recycle Bin refuses
   such names (`files::win32_renames`).
 - **Blocking file I/O runs on the blocking pool (`lib.rs`, `blocking`):** reading, writing and stat of a user's file
@@ -386,7 +390,9 @@ Key mechanisms:
   unasked** (`confirmOverwrite`): when the file's mtime differs from the tab's and the user has not kept their
   version for that state, Save asks (Save anyway / Compare / Cancel, Cancel the default). Without it, Save all
   (background tabs are only checked on focus) or a quick Ctrl+S replaced what another program wrote. Save As always
-  writes. A dirty
+  writes. Two saves of a tab share one question, and dialogs (`ask`) are shown one after the other: a second
+  one used to replace the first, whose caller then waited forever (Save all or the close prompt behind it hung).
+  A dirty
   large tab is never followed or reloaded silently (see "Editing large files"): the banner offers Reload (which
   asks first) and Keep my version.
 

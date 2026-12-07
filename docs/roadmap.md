@@ -72,4 +72,6 @@ copy of the signed `kladde.exe`). The updater's minisign `.sig` must be created 
   - File names that are not valid UTF-16 (lone surrogates) cannot reach Kladde: paths cross the IPC as strings.
   - The large viewer's other commands (`large_lines`, `large_refresh`, search) still run on the async workers; a
     large file on a share that stops answering could still hold them.
+  - One change check runs at a time for all tabs: a stat that hangs on an unreachable share (about 20 s) holds back
+    the checks of the other tabs until it returns.
 - **Spell checking** uses WebView2's dictionaries (Windows languages); there is no language choice in Kladde.
