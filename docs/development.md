@@ -19,13 +19,13 @@
   the combined state, fast-forwards `main`, pushes and removes the worktree. Merging one branch at a time keeps
   conflicts small.
 - Give each parallel agent its own e2e ports and keep its edits to shared files additive (command list in
-  `App.svelte`, `settings.svelte.ts`, README tables, `package.json`).
+  `App.svelte`, `settings.svelte.ts`, the tables in the user guide, `package.json`).
 
 ### Typical merge conflicts
 
 - `package-lock.json` / `Cargo.lock`: take `main`'s version, then `npm install` / let cargo update the lock (e.g.
   `cargo metadata`), and commit the result. Never hand-merge lockfiles.
-- `package.json` / `Cargo.toml` dependency lists, the command list in `App.svelte`, README tables, CLAUDE.md
+- `package.json` / `Cargo.toml` dependency lists, the command list in `App.svelte`, the tables in the user guide, CLAUDE.md
   notes: usually "keep both sides".
 - Beware "keep both" in CSS and settings: themes moved from `app.css` to `themes.css`, so colors added by an older
   branch to `app.css` belong into the role block of `themes.css`, and old duplicate setting definitions must go.
@@ -127,23 +127,23 @@ committing them: they are public. It uses DevTools ports 9490 and 9491.
 
 - **Setting:** `Settings` + `defaultSettings` + its entry in `SETTING_META` (group, label, description, control) in
   `settings-schema.ts` (flat, typed: `loadSettings` ignores values of the wrong type; a missing `SETTING_META` entry
-  does not compile and fails `tests/unit/settings.test.mjs`), README settings table, and wherever it applies (often an `$effect` in `App.svelte` or
+  does not compile and fails `tests/unit/settings.test.mjs`), the settings table in [settings.md](settings.md), and wherever it applies (often an `$effect` in `App.svelte` or
   `applyViewOptions`).
 - **Command:** an action in `App.svelte` (or `editorCommands` in `editor-actions.ts` for text commands) with a
-  stable id, a label and default keys that don't clash (`tests/unit/keys.test.mjs` checks). README shortcut table
+  stable id, a label and default keys that don't clash (`tests/unit/keys.test.mjs` checks). the shortcut table in [shortcuts.md](shortcuts.md)
   for important ones.
 - **Language:** `@codemirror/language-data` covers most; extension overrides and own stream parsers live in
   `languages.ts`. Formatters are mapped by language name in `formatters.ts`.
-- **Colored UI:** a role variable in `themes.css` (built from the palette), `THEME_VARIABLES` in `theme.ts`, README
-  theming table; never literal colors in components.
+- **Colored UI:** a role variable in `themes.css` (built from the palette), `THEME_VARIABLES` in `theme.ts`, the theming
+  table in [settings.md](settings.md#themes); never literal colors in components.
 - **New LanguageTool or Java version:** change the version, URL, SHA-256 and size constants in `lt_install.rs`.
   - LanguageTool: take the version from Maven Central's `maven-metadata.xml` for
     `org.languagetool:languagetool-standalone` (`https://repo1.maven.org/maven2/org/languagetool/languagetool-standalone/maven-metadata.xml`),
     the zip from `…/<version>/languagetool-standalone-<version>.zip` (permanent URLs) and the hash from the
     `.zip.sha256` file next to it; download the zip once and check that the hash matches, the top folder is
-    `LanguageTool-<version>/` and the README's Java requirement still fits the bundled JRE.
+    `LanguageTool-<version>/` and the Java requirement in [grammar.md](grammar.md) still fits the bundled JRE.
   - Java: an LTS Temurin JRE zip from the adoptium GitHub releases, with the hash from its `.sha256.txt`.
   - Then re-measure memory and startup with a manual run (docs/architecture.md, "Heap and measurements") and update the
-    numbers in README, decisions.md and the architecture notes. Old versions are removed on the next install
+    numbers in grammar.md, decisions.md and the architecture notes. Old versions are removed on the next install
     automatically.
 - **Big dependency:** dynamic `import()` at the point of use, and report the chunk size (`npm run build`).

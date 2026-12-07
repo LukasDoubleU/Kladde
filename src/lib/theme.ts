@@ -86,7 +86,7 @@ export function setUserTheme(css: string | null) {
   window.dispatchEvent(new Event("kladde-theme"));
 }
 
-/** The variables a theme.css can set: the theming API, documented in the README. */
+/** The variables a theme.css can set: the theming API, documented in docs/settings.md. */
 export const THEME_VARIABLES: { title: string; names: string[] }[] = [
   {
     title: "Palette: the Catppuccin colors. Everything below is built from these, so changing one retints the whole UI",
@@ -128,7 +128,7 @@ export function userThemeTemplate(): string {
     "/* Kladde custom theme. This file is loaded after the built-in theme, so it can override anything.",
     "   Saving it applies it immediately. Remove the comment marks around a line and change the color.",
     "   The values shown are those of the theme in use when this file was created. Fonts come from",
-    "   settings.json (fontFamily, uiFontFamily). The README lists what each variable colors. */",
+    "   settings.json (fontFamily, uiFontFamily). docs/settings.md lists what each variable colors. */",
     "",
     ":root {",
   ];

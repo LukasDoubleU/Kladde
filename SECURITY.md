@@ -13,7 +13,7 @@ bounty. Reports are read, and confirmed problems are fixed in the next release.
 ## Supported versions
 
 Only the latest release is supported. Kladde checks for updates by itself (see "Updates" in the
-[README](README.md#updates)); fixes are not backported.
+[Install and updates](docs/install-and-updates.md#updates)); fixes are not backported.
 
 ## What is in scope
 

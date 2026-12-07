@@ -18,7 +18,8 @@ anything employer-related out of code, commits, issues, release notes and docs.
 | [docs/testing.md](docs/testing.md) | Unit/Rust/e2e tests, the CDP harness, env vars, port table, pitfalls, CI status |
 | [docs/development.md](docs/development.md) | Setup, worktree-per-issue workflow, merge conflicts, releases, Windows/Tauri/Svelte pitfalls, how to add things |
 | [docs/roadmap.md](docs/roadmap.md) | Open issues (#9) and known gaps |
-| README.md | User-facing features, shortcuts, settings, theming variables |
+| [README.md](README.md) | Short project page for newcomers: what it is, install, first steps, disclaimers |
+| [docs/README.md](docs/README.md) | Index of the user guide: [features](docs/features.md), [shortcuts](docs/shortcuts.md), [settings and theming variables](docs/settings.md), [grammar](docs/grammar.md), [install and updates](docs/install-and-updates.md) |
 
 ## Layout (short)
 
@@ -98,5 +99,5 @@ Run check, unit, cargo and e2e tests before merging anything.
 ## Code style
 
 - Comments explain why, not what; match the surrounding style (comment density, naming, idioms).
-- Keep changes focused; update README (features, shortcuts, settings, theme variables) and these docs when behavior
+- Keep changes focused; update the user guide (docs/features.md, shortcuts.md, settings.md, grammar.md, install-and-updates.md; the README only links to them) and these docs when behavior
   or structure changes.

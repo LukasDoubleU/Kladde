@@ -13,7 +13,13 @@ How Kladde is built and why. For product decisions see [decisions.md](decisions.
   the visible part, and Lezer parsing is incremental. Deliberately not used: autocompletion, linting (except the
   opt-in LanguageTool underlines), auto-closing brackets — Kladde is a text editor, not an IDE.
 - **Svelte 5** (runes) for the small UI, no SvelteKit; Vite builds a static bundle that Tauri embeds.
-- Windows only for now; Rust code that is Windows-specific is behind `cfg(windows)`.
+- Windows only; Rust code that is Windows-specific is behind `cfg(windows)`.
+- Other building blocks: [markdown-it](https://github.com/markdown-it/markdown-it) and
+  [DOMPurify](https://github.com/cure53/DOMPurify) for the preview, with [Mermaid](https://mermaid.js.org) and
+  [KaTeX](https://katex.org) loaded on demand; [Prettier](https://prettier.io) and
+  [sql-formatter](https://github.com/sql-formatter-org/sql-formatter) for formatting;
+  [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) for Word documents. All open text tabs share one editor
+  view and keep their own state, including undo history, so switching tabs is instant.
 
 ## Rust core (`src-tauri/src/`)
 
@@ -831,7 +837,7 @@ nothing is read or loaded at startup.
 - Latte is the only light flavor (`isLight`). `--accent-fg` must stay readable (4.5:1) on every flavor/accent
   combination — `tests/e2e/theme.test.mjs` checks all 56.
 - New colored UI needs a role variable in `themes.css`, an entry in `THEME_VARIABLES` (it generates the `theme.css`
-  template) and a row in the README theming table. Mermaid reads the variables and redraws on the `kladde-theme`
+  template) and a row in the theming table of [settings.md](settings.md#themes). Mermaid reads the variables and redraws on the `kladde-theme`
   event.
 
 ### Windows integration and updates

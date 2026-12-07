@@ -6,5 +6,5 @@ contact_links:
     url: https://github.com/LukasDoubleU/Kladde/security/advisories/new
     about: Please report security problems privately, not as an issue.
   - name: Read the README and the docs first
-    url: https://github.com/LukasDoubleU/Kladde#readme
+    url: https://github.com/LukasDoubleU/Kladde/blob/main/docs/README.md
     about: Features, shortcuts, settings and what Kladde deliberately does not do.

@@ -9,8 +9,8 @@ body:
         project tree, no Git integration, no language servers, no autocompletion, no plugins. Requests for those will be
         declined. Kladde is built for its author's own use, so other requests may be declined too if they do not fit how
         it is used; there is no promise of support. A request that is declined is not a judgment of the idea.
-        Before you write one, please check the [README](https://github.com/LukasDoubleU/Kladde#readme) and the existing
-        issues.
+        Before you write one, please check the [README](https://github.com/LukasDoubleU/Kladde#readme), the
+        [user guide](https://github.com/LukasDoubleU/Kladde/blob/main/docs/README.md) and the existing issues.
   - type: textarea
     id: problem
     attributes:
