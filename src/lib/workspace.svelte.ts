@@ -114,9 +114,11 @@ interface Runtime {
   bytesConfirmed?: boolean;
   /** The dialog asking for that, while it is open. */
   confirming?: Promise<boolean>;
-  /** Large tabs: the last file state seen on disk, and the one the user chose to ignore. */
+  /** The last file state seen on disk, and the one the user chose to ignore ("Keep my version"). */
   diskSeen?: string;
   diskIgnored?: string;
+  /** The error of the last automatic reload that failed, shown once (`reload`). */
+  reloadError?: string;
 }
 
 /** A button on a notice (`showNotice`), e.g. to take back what the app just did on its own. */
@@ -1001,7 +1003,10 @@ class Workspace {
         const state = this.newState(content.text, this.isReadOnly(tab));
         this.addTab(tab, { state, saved: state.doc, metaDirty: false, scrollTop: 0, version: 0, backedUp: -1 });
         void this.loadLanguage(tab);
-        if (content.lossy) this.showNotice("info", `${tab.title}: some bytes are not valid ${content.encoding}.`);
+        if (content.lossy) this.showNotice("info", `${tab.title}: some bytes are not valid ${content.encoding}, or would not be saved the same. It opens read-only.`);
+        // Nothing changes until the tab is edited and saved (saving an unchanged tab writes nothing).
+        else if (content.mixedEol && !content.binary)
+          this.showNotice("info", `${tab.title} has mixed line endings. Saving your edits writes ${content.eol} for every line.`);
       }
     } catch (e) {
       this.showNotice("error", `Could not open ${path}: ${e instanceof Error ? e.message : e}`);
@@ -1122,7 +1127,7 @@ class Workspace {
       if (tab.largeId !== null) void api.largeClose(tab.largeId);
       this.activate(next.id);
       void this.loadLanguage(next);
-      if (content.lossy) this.showNotice("info", `${next.title}: some bytes are not valid ${content.encoding}.`);
+      if (content.lossy) this.showNotice("info", `${next.title}: some bytes are not valid ${content.encoding}, or would not be saved the same. It opens read-only.`);
     } catch (e) {
       this.showNotice("error", `Could not open ${tab.title} in the editor: ${e instanceof Error ? e.message : e}`);
     }
@@ -1440,6 +1445,7 @@ class Workspace {
           return true;
         }
       }
+      if (!force && !(await this.confirmOverwrite(tab))) return false;
       if (!(await this.confirmNonTextWrite(tab))) return false;
       const state = this.stateOf(tab);
       if (!state) return false;
@@ -1459,6 +1465,34 @@ class Workspace {
       this.showNotice("error", `Could not save ${tab.title}: ${e}`);
       return false;
     }
+  }
+
+  /**
+   * Asks before a save replaces a file that another program changed since the tab last read or wrote it, unless
+   * the user already chose "Keep my version" for that change. The banner says so only for the active tab and only
+   * after the next check, so without this Save all (tabs in the background) or a quick Ctrl+S would silently
+   * replace what the other program wrote. A file that is gone is simply written again.
+   */
+  private async confirmOverwrite(tab: Tab): Promise<boolean> {
+    const rt = this.runtime.get(tab.id);
+    if (!tab.path || !rt) return true;
+    const stat = await api.statFile(tab.path);
+    const seen = `${stat.mtime}:${stat.size}`;
+    if (!stat.exists || stat.mtime === tab.mtime || seen === rt.diskIgnored) return true;
+    if (tab.id !== this.activeId) this.activate(tab.id);
+    const choice = await this.ask(
+      `${tab.title} was changed by another program.`,
+      [
+        { id: "save", label: "Save anyway" },
+        { id: "compare", label: "Compare" },
+        { id: "cancel", label: "Cancel", primary: true },
+      ],
+      "Saving replaces the changes on disk with the text in the editor. Compare shows both side by side first.",
+    );
+    if (choice === "compare") void this.compareWithDisk(tab);
+    if (choice !== "save") return false;
+    rt.diskIgnored = seen;
+    return true;
   }
 
   /**
@@ -1533,8 +1567,12 @@ class Workspace {
 
   // ---------------------------------------------------------------- reload, encodings, line endings
 
-  /** Reloads a file from disk; as an undoable edit, keeping the cursor where possible. */
-  async reload(tab: Tab | undefined = this.active, encoding?: string) {
+  /**
+   * Reloads a file from disk; as an undoable edit, keeping the cursor where possible. `auto` is the reload of the
+   * change check, which tries again every 2 s while the file cannot be read (another program holds it): its error
+   * is shown once, not with every try.
+   */
+  async reload(tab: Tab | undefined = this.active, encoding?: string, auto = false) {
     if (!tab?.path) return;
     if (tab.kind === "large") {
       if (tab.journal === "missing") await this.retryMissing(tab);
@@ -1560,6 +1598,7 @@ class Workspace {
       rt.saved = this.stateOf(tab)!.doc;
       rt.metaDirty = false;
       rt.gone = false;
+      rt.reloadError = undefined;
       Object.assign(tab, {
         encoding: content.encoding,
         bom: content.bom,
@@ -1576,7 +1615,10 @@ class Workspace {
       this.applyReadOnly(tab);
       this.renderPreview();
     } catch (e) {
-      this.showNotice("error", `Could not reload ${tab.title}: ${e}`);
+      const rt = this.runtime.get(tab.id);
+      const message = `Could not reload ${tab.title}: ${e}`;
+      if (!auto || rt?.reloadError !== message) this.showNotice("error", message);
+      if (rt) rt.reloadError = message;
     }
   }
 
@@ -1639,8 +1681,32 @@ class Workspace {
     this.scheduleSession();
   }
 
-  /** Detects files changed or deleted by other programs. */
+  /** A change check is running; a full check asked for meanwhile runs after it (`checkExternalChanges`). */
+  private checking = false;
+  private checkAllAgain = false;
+
+  /**
+   * Detects files changed or deleted by other programs. One check at a time: on a network share that does not
+   * answer, a stat takes 20 s or more, and the 2 s timer would otherwise pile up calls that never return in time.
+   */
   async checkExternalChanges(only?: Tab) {
+    if (this.checking) {
+      if (!only) this.checkAllAgain = true;
+      return;
+    }
+    this.checking = true;
+    try {
+      await this.checkExternalChangesNow(only);
+    } finally {
+      this.checking = false;
+    }
+    if (this.checkAllAgain) {
+      this.checkAllAgain = false;
+      void this.checkExternalChanges();
+    }
+  }
+
+  private async checkExternalChangesNow(only?: Tab) {
     const tabs = (only ? [only] : this.tabs).filter((t) => t.path);
     if (!tabs.length) return;
     const stats = await api.statFiles(tabs.map((t) => t.path!));
@@ -1671,9 +1737,13 @@ class Workspace {
         if (stat.mtime !== tab.mtime || stat.size !== tab.size) void this.refreshLarge(tab, stat);
         else if (tab.external === "deleted") tab.external = null;
       } else if (stat.mtime !== tab.mtime) {
-        if (tab.kind === "text" && !tab.dirty) void this.reload(tab, tab.encoding);
+        const rt = this.runtime.get(tab.id);
+        const seen = `${stat.mtime}:${stat.size}`;
+        if (rt) rt.diskSeen = seen;
+        if (tab.kind === "text" && !tab.dirty) void this.reload(tab, tab.encoding, true);
         else if (tab.kind === "image" || tab.kind === "document") void this.reload(tab);
-        else if (tab.external === null) tab.external = "modified";
+        // "Keep my version" holds for the change it was chosen for; a newer one shows the banner again.
+        else if (tab.external === null && seen !== rt?.diskIgnored) tab.external = "modified";
       } else if (tab.external === "deleted") {
         tab.external = null;
         if (tab.kind === "text") this.clearGone(tab);
@@ -1684,10 +1754,8 @@ class Workspace {
   keepMine(tab: Tab) {
     tab.external = null;
     if (tab.kind === "text") this.markMetaDirty(tab);
-    if (tab.kind === "large") {
-      const rt = this.runtime.get(tab.id);
-      if (rt) rt.diskIgnored = rt.diskSeen;
-    }
+    const rt = this.runtime.get(tab.id);
+    if (rt) rt.diskIgnored = rt.diskSeen;
   }
 
   // ---------------------------------------------------------------- compare
