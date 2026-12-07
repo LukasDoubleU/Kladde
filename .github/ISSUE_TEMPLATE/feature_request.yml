@@ -1,0 +1,32 @@
+name: Feature request
+description: Suggest something Kladde should do
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Kladde is "a text editor, simple yet powerful like Notepad++, without becoming an IDE": single files in tabs, no
+        project tree, no Git integration, no language servers, no autocompletion, no plugins. Requests for those will be
+        declined. Kladde is built for its author's own use, so other requests may be declined too if they do not fit how
+        it is used; there is no promise of support. A request that is declined is not a judgment of the idea.
+        Before you write one, please check the [README](https://github.com/LukasDoubleU/Kladde#readme) and the existing
+        issues.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The situation or problem first, not the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like Kladde to do?
+      description: How you imagine it working, and how it works in the editor you use now, if that helps.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: What you do today instead, and why that is not enough.

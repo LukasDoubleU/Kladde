@@ -1,0 +1,10 @@
+# Blank issues stay off: the two forms ask for what is needed to act on a report (version, Windows, steps), and a request
+# without the scope note tends to be a request for an IDE feature. Questions and security reports have their own links.
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/LukasDoubleU/Kladde/security/advisories/new
+    about: Please report security problems privately, not as an issue.
+  - name: Read the README and the docs first
+    url: https://github.com/LukasDoubleU/Kladde#readme
+    about: Features, shortcuts, settings and what Kladde deliberately does not do.
