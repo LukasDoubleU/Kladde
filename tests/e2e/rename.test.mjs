@@ -396,7 +396,7 @@ test("a name Windows does not allow is refused with the reason and nothing chang
       ['say "hi".txt', /cannot contain/],
       ["a|b", /cannot contain "\|"/],
       ["name.", /end with a dot or a space/],
-      ["name ", /end with a dot or a space/],
+      ["  name. ", /end with a dot or a space/],
       ["NUL", /reserved name/],
       ["con.txt", /reserved name/],
       ["x".repeat(256), /too long/],

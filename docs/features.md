@@ -121,7 +121,7 @@ Kladde started as a replacement for the part of Notepad++ that its author uses.
   tab's title into a text field with the name before the last extension selected: `Enter` renames, `Esc` or clicking
   away cancels. The file is renamed inside its folder and never replaces anything: a name that is taken, a name
   Windows does not allow (empty, `\ / : * ? " < > |`, a trailing dot or space, `NUL`, `CON`, …) and a file another
-  program holds open are refused with a notice and nothing changes. A change of letter case only (`notes.txt` to
+  program holds open are refused with a notice and nothing changes. Spaces around the name are dropped. A change of letter case only (`notes.txt` to
   `Notes.txt`) works. The tab keeps its text, unsaved changes, undo history, cursor and place; the language follows
   the new extension like Save as does. The session is written at once, so unsaved changes also survive a restart right
   after. Works for text, large, image and Word document tabs; not for a tab without a file or whose file is gone.

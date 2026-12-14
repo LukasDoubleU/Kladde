@@ -1463,6 +1463,8 @@ class Workspace {
     const tab = this.tabs.find((t) => t.id === id);
     if (!tab?.path || !this.canRename(tab)) return;
     const old = tab.path;
+    // Spaces around the name are a slip of the hand, as in Explorer (a trailing one is not a name in Windows anyway).
+    name = name.trim();
     if (name === basename(old)) return;
     // The same file can be open twice (a document and its text): all of them follow.
     const same = this.tabs.filter((t) => t.path && samePath(t.path, old));
