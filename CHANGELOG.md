@@ -2,6 +2,25 @@
 
 All notable changes to Kladde. Versions follow [Semantic Versioning](https://semver.org), commit messages
 [Conventional Commits](https://www.conventionalcommits.org).
+## [0.15.0](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.15.0) – 2026-12-14
+
+### 🚀 Features
+
+- **site:** Add a one-page website for GitHub Pages ([3fd1973](https://github.com/LukasDoubleU/Kladde/commit/3fd1973b594d5f81c2374c7237ce03e56641a888))
+- **site:** Open screenshots enlarged on click ([e1b21fc](https://github.com/LukasDoubleU/Kladde/commit/e1b21fc48c5b39dcb5c940d3fd2b6f2a79f49c5d))
+- **ui:** Rename a file from its tab ([3200846](https://github.com/LukasDoubleU/Kladde/commit/320084679a728a125e544e76dc056b3fcf3dff94))
+
+### 🐛 Bug fixes
+
+- **ui:** Drop spaces around a typed file name ([6b2f1a7](https://github.com/LukasDoubleU/Kladde/commit/6b2f1a754b5a0577ccbbb478a24fe3b22a738a0d))
+- **ui:** Let the next rename start while the session is written ([28b4447](https://github.com/LukasDoubleU/Kladde/commit/28b444788dc0b8e9a4aeae6adbdb2e45a5e54498))
+
+### 📚 Documentation
+
+- Never build or run code from outsiders ([b973ff7](https://github.com/LukasDoubleU/Kladde/commit/b973ff74494dee943181c5686b4fdf0cf07c1757))
+- Say that outside pull requests are closed and issues are welcome ([d967568](https://github.com/LukasDoubleU/Kladde/commit/d9675689a76f4f79791afc9fc9cff58c374865f4))
+- **readme:** Link the website ([0b8ffeb](https://github.com/LukasDoubleU/Kladde/commit/0b8ffeb02b5f16a248b28eee990989d5234e8463))
+- Add a privacy policy ([4fbed7c](https://github.com/LukasDoubleU/Kladde/commit/4fbed7c8eadc633296a244243da4b633c288d290))
 ## [0.14.0](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.14.0) – 2026-12-07
 
 ### 🚀 Features
