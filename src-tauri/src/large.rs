@@ -90,7 +90,8 @@ struct JournalState {
 }
 
 pub struct LargeFile {
-    path: PathBuf,
+    /// Where the file is now: a rename (`LargeFiles::renamed`) changes it while the handle stays valid.
+    path: Mutex<PathBuf>,
     file: File,
     size: AtomicU64,
     encoding: &'static Encoding,
@@ -375,6 +376,10 @@ fn regex_error(e: regex::Error) -> String {
 }
 
 impl LargeFile {
+    fn path(&self) -> PathBuf {
+        self.path.lock().unwrap().clone()
+    }
+
     /// Bytes of the file on disk.
     fn read_file(&self, start: u64, end: u64) -> Vec<u8> {
         let mut buf = vec![0u8; end.saturating_sub(start) as usize];
@@ -942,7 +947,7 @@ impl LargeFile {
         } else if guard.is_none() {
             // Fails when another program has the file open for writing right now (e.g. a logger);
             // then changes are only noticed, not prevented.
-            *guard = open_guard(&self.path).ok();
+            *guard = open_guard(&self.path()).ok();
         }
     }
 
@@ -1291,7 +1296,7 @@ impl LargeFiles {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let indexed = index.is_some();
         let large = Arc::new(LargeFile {
-            path,
+            path: Mutex::new(path),
             file,
             size: AtomicU64::new(size),
             encoding,
@@ -1364,7 +1369,7 @@ impl LargeFiles {
     /// Whether another open large file is `real` (canonical) and holds its guard (it has unsaved edits).
     fn held_by_another_tab(&self, id: u32, real: &Path) -> bool {
         let open: Vec<_> = self.open.lock().unwrap().iter().filter(|(&other, _)| other != id).map(|(_, f)| f.clone()).collect();
-        open.iter().any(|f| f.guard.lock().unwrap().is_some() && fs::canonicalize(&f.path).is_ok_and(|p| p == real))
+        open.iter().any(|f| f.guard.lock().unwrap().is_some() && fs::canonicalize(f.path()).is_ok_and(|p| p == real))
     }
 
     pub fn save(&self, id: u32, target: Option<&Path>, journal: Option<(&Path, &str)>) -> Result<LargeOpened, String> {
@@ -1372,7 +1377,7 @@ impl LargeFiles {
         if !file.done.load(Ordering::Acquire) {
             return Err("The file is still being indexed; save once that is done.".into());
         }
-        let path = target.map_or_else(|| file.path.clone(), Path::to_path_buf);
+        let path = target.map_or_else(|| file.path(), Path::to_path_buf);
         // Follow symlinks like write_safely: the link stays, its target gets the content.
         let real = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
         if target.is_some() && self.held_by_another_tab(id, &real) {
@@ -1406,6 +1411,17 @@ impl LargeFiles {
             eol: file.eol,
             index,
         }))
+    }
+
+    /// The file of `id` was renamed on disk (`files::rename_in_folder`) and is `path` now. The open handle follows the
+    /// file (it was opened with `FILE_SHARE_DELETE`, like the guard, so it does not block the rename), and so do
+    /// the unsaved edits and their journal: they are offsets into the file's bytes and its size, time and
+    /// fingerprint, none of which a rename changes. Only the name has to follow: the guard of the next edit and
+    /// the target of the next save are taken from it.
+    pub fn renamed(&self, id: u32, path: &Path) {
+        if let Ok(file) = self.get(id) {
+            *file.path.lock().unwrap() = path.to_path_buf();
+        }
     }
 
     pub fn close(&self, id: u32) {

@@ -187,6 +187,12 @@ export const api = {
   writeFile: (path: string, text: string, encoding: string, bom: boolean, eol: Eol) =>
     invoke<number>("write_file", { path, text, encoding, bom, eol }),
   writeBinary: (path: string, base64: string) => invoke<void>("write_binary", { path, base64 }),
+  /**
+   * Renames a file inside its folder and returns the new path. Rust refuses a name that is taken (it never
+   * replaces anything) and a name Windows does not allow; `largeIds` are the open large files of the path.
+   */
+  renameFile: (path: string, newName: string, largeIds: number[]) =>
+    invoke<string>("rename_file", { path, newName, largeIds }),
   /** The raw bytes of a document (up to 50 MB) as an ArrayBuffer; rejects with a `DocumentReadError`. */
   readDocument: (path: string) => invoke<ArrayBuffer>("read_document", { path }),
   /** Opens a document in the program Windows associates with it (only the types the viewer shows). */

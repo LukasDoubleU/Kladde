@@ -27,7 +27,7 @@ How Kladde is built and why. For product decisions see [decisions.md](decisions.
 |---|---|
 | `lib.rs` | Tauri commands, plugins, startup (single instance, `--unregister-integration` CLI flag); `read_document` (raw bytes as a binary IPC response) and `open_in_default_app` for the document viewer |
 | `navigation.rs` | What the main webview may navigate to (own origin; web and mail links go to the system; the rest is cancelled) and what a new-window request does: pure URL classification, unit-tested (see "Security and Tauri configuration") |
-| `files.rs` | Reading with encoding detection (BOM → UTF-8 validity → chardetng), BOM and line-ending handling, writing with `write_safely` (a user's files) and `write_atomic` (Kladde's own); `read_limited` (a document's bytes, refused above 50 MB, errors that say *too large* / *busy* / *gone*) |
+| `files.rs` | Renaming a file in its folder without replacing anything (`rename_in_folder`, `check_file_name`); reading with encoding detection (BOM → UTF-8 validity → chardetng), BOM and line-ending handling, writing with `write_safely` (a user's files) and `write_atomic` (Kladde's own); `read_limited` (a document's bytes, refused above 50 MB, errors that say *too large* / *busy* / *gone*) |
 | `large.rs` | The large file viewer backend: index, search, editing, streaming save, hot-exit journal |
 | `pieces.rs` | The piece table behind large-file editing (pure data structure, no I/O, no encodings) |
 | `recycle.rs` | "Move to Recycle Bin" and Restore: `IFileOperation` with a progress sink that makes a permanent delete impossible; the test folder hook (see "Recycle Bin") |
@@ -486,6 +486,47 @@ the command is neither in the palette nor bound.
   that folder (named `<nanos>-<name>`) and Restore moves it back; `KLADDE_RECYCLE_REFUSE=1` simulates a location
   without a bin. An isolated profile with neither refuses to recycle: it can never reach the real bin. A normal
   profile ignores both variables. The e2e harness sets `KLADDE_RECYCLE_DIR=<profile>/recycle` for every app.
+
+### Renaming a file
+
+`Rename…` (tab context menu above "Reveal in Explorer", command `file.rename` "Rename file", `F2`) renames the file of a
+text, large, image or document tab inside its folder (`workspace.canRename`: the same tabs as the Recycle Bin).
+
+- **Page (`Workspace.startRename`, `commitRename`, `TabBar.svelte`):** `renamingId` makes the tab's title a text field
+  (the name before the last extension selected). Enter commits, Esc or blur cancels (`cancelRename`); both return the
+  keyboard to the editor (`focusContent`). While it is open `App.svelte` skips `handleKeydown` (no command takes a key
+  typed there), the field stops pointer events from reaching the tab (no drag, no middle-click close) and every
+  deferred `view.focus()` of the workspace checks `renamingId`, so none takes the focus from the field. The same name is
+  a no-op. On a refusal or an error nothing was changed: an error notice gives Rust's reason ("Could not rename x: …
+  Nothing was changed.") and the tab stays as it was. On success the tab keeps its object, editor state, undo history,
+  cursor, scroll, place and dirty state; `path`, `title` and (text tabs) the language change (`followPath`, shared with
+  Save as, so the extension rule is the same), and so does every other tab of the same path (a document and its text).
+  The mtime and size are not touched (a rename changes neither), so the change check finds nothing; it also skips a tab
+  while its rename runs (`renameBusy`) and a stat whose path was the old one. Entries of "Reopen closed tab" with the
+  old path follow.
+- **Saves and renames exclude each other** (`savingTabs`, `renameBusy`): a rename is refused with a notice while the tab
+  is being saved, and a save that starts during a rename waits for it, so a save never writes the old name again.
+- **Session:** the session names tabs by id and stores their path; backups and large journals are keyed by tab id only.
+  `commitRename` therefore awaits `saveSession()` right after the path changed (not the throttle), so a restart finds the
+  unsaved text under the new path. A kill in the few milliseconds between the rename on disk and that write restores
+  the old path: a tab with unsaved text comes back as a dirty "deleted" tab with its text (nothing is lost, "Save as"
+  puts it where it belongs), a clean one is not restored (the file is there under its new name). `finish_interrupted_save`
+  and the `.kladde-old` / `.kladde-save` names derive from the file name and are only there while a save runs, which a
+  rename excludes, so it cannot confuse them.
+- **Rust (`files::rename_in_folder`, command `rename_file`):** the name is checked first (`check_file_name`: empty, the
+  characters `\ / : * ? " < >` and `|`, control characters, a trailing dot or space, device names through
+  `win32_renames`, more than 255 UTF-16 units). The source goes through `fs_path` (a file that already has an odd name
+  can be renamed to a normal one). The rename is `MoveFileExW` **without** `MOVEFILE_REPLACE_EXISTING` (std `fs::rename`
+  replaces on Windows), with `MOVEFILE_WRITE_THROUGH`: the file system refuses a taken name (a file, folder or link, in
+  any letter case) in the same step, so there is no check-then-rename race. A change of letter case only is not
+  "taken" (same file) and works. Errors read like saving ones (`describe_rename_error`: taken, gone, no permission,
+  another program holds the file, write-protected, network).
+- **Large tabs:** Kladde's handle on a large file (and the write guard of a dirty one) is opened with sharing that
+  includes delete, so it does not block the rename and follows the file. Unsaved edits are offsets into the file's bytes
+  with its size, mtime and fingerprint in the journal, none of which a rename changes, so edits and journal stay valid.
+  Only `LargeFile::path` (used by the guard of the next edit and the target of the next save) is updated
+  (`LargeFiles::renamed`, the ids are passed with the command). A dirty large tab can therefore be renamed. A program that
+  holds the file without sharing delete makes the rename fail with the "another program" notice and changes nothing.
 
 ### Settings page
 

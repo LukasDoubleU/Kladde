@@ -11,6 +11,7 @@
 | `Ctrl+Tab` or `Ctrl+PageDown` / `Ctrl+Shift+Tab` or `Ctrl+PageUp` | Next / previous tab |
 | `Alt+Left` / `Alt+Right`, mouse back / forward | Back / forward through recently used tabs |
 | `F5` | Reload the file from disk |
+| `F2` | Rename the file (the tab's title becomes a text field) |
 | `Alt+Shift+W` | Reveal the file in Explorer |
 | `Ctrl+Shift+Delete` | Move the file to the Recycle Bin (with a Restore notice) |
 | `Ctrl+F` / `Ctrl+H` / `F3` | Find, replace, find next |

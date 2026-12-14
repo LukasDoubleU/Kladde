@@ -151,6 +151,8 @@ test("owner defaults stay", () => {
   // Move to the Recycle Bin; CodeMirror's own Delete bindings (Delete, Ctrl+Delete) are different keys.
   assert.equal(at("Ctrl+Shift+Delete"), "file.recycle");
   assert.equal(at("Ctrl+Delete"), undefined);
+  // Rename the file of the tab, like in Explorer.
+  assert.equal(at("F2"), "file.rename");
   // The settings page has IntelliJ's key; "save all" moved next to it.
   assert.equal(at("Ctrl+Alt+S"), "settings.show");
   assert.equal(at("Ctrl+Alt+Shift+S"), "file.saveAll");

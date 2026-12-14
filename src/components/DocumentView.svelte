@@ -307,7 +307,7 @@
   function focusViewer() {
     // Not while a dialog of the app is open (a reload finishing behind it must not take its keyboard), nor while a
     // context menu is (the focus moving into the frame would close it).
-    if (workspace.picker || workspace.dialog || integration.setup || keyCapture.request || menuOpen()) return;
+    if (workspace.picker || workspace.dialog || workspace.renamingId || integration.setup || keyCapture.request || menuOpen()) return;
     if (problem) {
       problemBox?.focus({ preventScroll: true });
     } else {

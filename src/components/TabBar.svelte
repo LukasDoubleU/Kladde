@@ -1,7 +1,7 @@
 <script lang="ts">
   import { capturePointer } from "../lib/pointer";
   import { writeText } from "../lib/clipboard";
-  import { workspace, type Tab } from "../lib/workspace.svelte";
+  import { basename, workspace, type Tab } from "../lib/workspace.svelte";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
   import ContextMenu, { type MenuItem } from "./ContextMenu.svelte";
 
@@ -47,6 +47,26 @@
     }
   }
 
+  /** The title is a text field while the file is renamed: the name is selected up to its last extension. */
+  function renameField(input: HTMLInputElement) {
+    input.focus();
+    const dot = input.value.lastIndexOf(".");
+    input.setSelectionRange(0, dot > 0 ? dot : input.value.length);
+  }
+
+  function onRenameKey(e: KeyboardEvent, tab: Tab) {
+    // Nothing typed here is the editor's or a command's (the window handler skips a rename field as well).
+    e.stopPropagation();
+    if (e.isComposing) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void workspace.commitRename(tab.id, (e.currentTarget as HTMLInputElement).value);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      workspace.cancelRename(tab.id);
+    }
+  }
+
   function openMenu(e: MouseEvent, tab: Tab) {
     e.preventDefault();
     const index = workspace.tabs.indexOf(tab);
@@ -64,6 +84,7 @@
         { separator: true },
         { label: "Copy full path", run: () => writeText(tab.path!), disabled: !tab.path },
         { label: "Copy file name", run: () => writeText(tab.title) },
+        { label: "Rename…", run: () => workspace.startRename(tab), disabled: !workspace.canRename(tab) },
         { label: "Reveal in Explorer", run: () => revealItemInDir(tab.path!), disabled: !tab.path },
         { label: "Move to Recycle Bin", run: () => workspace.recycleTab(tab), disabled: !workspace.canRecycle(tab) },
         { separator: true },
@@ -93,6 +114,7 @@
         class="tab"
         class:active={tab.id === workspace.activeId}
         class:dirty={tab.dirty}
+        class:renaming={workspace.renamingId === tab.id}
         data-tab={tab.id}
         title={tab.path ?? tab.title}
         role="tab"
@@ -105,7 +127,22 @@
       >
         {#if tab.kind === "large"}<span class="badge" title="Large file: only the visible part is loaded">L</span>{/if}
         {#if tab.external}<span class="badge warn" title="Changed on disk">!</span>{/if}
-        <span class="title">{tab.title}</span>
+        {#if workspace.renamingId === tab.id && tab.path}
+          <input
+            class="rename"
+            value={basename(tab.path)}
+            use:renameField
+            spellcheck="false"
+            autocomplete="off"
+            aria-label="File name"
+            onpointerdown={(e) => e.stopPropagation()}
+            oncontextmenu={(e) => e.stopPropagation()}
+            onkeydown={(e) => onRenameKey(e, tab)}
+            onblur={() => workspace.cancelRename(tab.id)}
+          />
+        {:else}
+          <span class="title">{tab.title}</span>
+        {/if}
         <button
           class="close"
           title="Close"
@@ -179,6 +216,22 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     flex: 1;
+  }
+  .tab.renaming {
+    min-width: 200px;
+  }
+  .rename {
+    flex: 1;
+    min-width: 0;
+    height: 22px;
+    padding: 0 4px;
+    font: inherit;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--accent);
+    border-radius: 3px;
+    outline: none;
+    user-select: text;
   }
   .badge {
     font-size: 10px;

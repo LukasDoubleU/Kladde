@@ -303,6 +303,8 @@ class Workspace {
   notice: Notice | null = $state(null);
   picker: PickerRequest | null = $state(null);
   dialog: DialogRequest | null = $state(null);
+  /** The tab whose title is being edited in the tab bar (`startRename`), if any. */
+  renamingId: string | null = $state(null);
 
   view: EditorView | null = null;
   /** The controls of the compare views (shared by all compare tabs, not persisted). */
@@ -312,7 +314,7 @@ class Workspace {
   /** Number of pages per document tab id, once the viewer knows it (for the status bar). */
   documentPages: Record<string, number> = $state({});
   /** Set by the large file view of the active tab. */
-  largeApi: { gotoLine(line: number): void; focusSearch(): void; run(command: string): void } | null = null;
+  largeApi: { gotoLine(line: number): void; focusSearch(): void; focus(): void; run(command: string): void } | null = null;
   onConfigSaved: (path: string) => void = () => {};
 
   private runtime = new Map<string, Runtime>();
@@ -415,7 +417,7 @@ class Workspace {
     if (!this.isReadOnly(tab)) return;
     tab.unlocked = true;
     this.applyReadOnly(tab);
-    if (tab.kind === "text" && tab.id === this.activeId) requestAnimationFrame(() => !this.picker && !this.dialog && this.view?.focus());
+    if (tab.kind === "text" && tab.id === this.activeId) requestAnimationFrame(() => !this.picker && !this.dialog && !this.renamingId && this.view?.focus());
   }
 
   /**
@@ -491,7 +493,7 @@ class Workspace {
     if (!tab || tab.kind !== "text" || !isMarkdown(tab.language) || tab.languageChosen) return;
     this.chooseLanguage(tab, null);
     // The button took the focus; the editor gets it back unless a palette or dialog opened meanwhile.
-    requestAnimationFrame(() => tab.id === this.activeId && !this.picker && !this.dialog && this.view?.focus());
+    requestAnimationFrame(() => tab.id === this.activeId && !this.picker && !this.dialog && !this.renamingId && this.view?.focus());
   }
 
   private isSaved(rt: Runtime, doc: Text): boolean {
@@ -814,7 +816,7 @@ class Workspace {
     }
     tab.markdownSource = !tab.markdownSource;
     this.applyLivePreview(tab);
-    requestAnimationFrame(() => !this.picker && !this.dialog && this.view?.focus());
+    requestAnimationFrame(() => !this.picker && !this.dialog && !this.renamingId && this.view?.focus());
     this.scheduleSession();
   }
 
@@ -837,7 +839,7 @@ class Workspace {
     }
     const id = tab.id;
     this.showNotice("info", "Switched to Markdown.", { label: "Back to Plain Text", run: () => this.backToPlainText(id) });
-    requestAnimationFrame(() => !this.picker && !this.dialog && this.view?.focus());
+    requestAnimationFrame(() => !this.picker && !this.dialog && !this.renamingId && this.view?.focus());
   }
 
   /** The "Back to Plain Text" button of `shortcutToMarkdown`'s notice: only while the tab is still Markdown. */
@@ -845,7 +847,7 @@ class Workspace {
     const tab = this.tabs.find((t) => t.id === id);
     if (!tab || tab.kind !== "text" || !isMarkdown(tab.language)) return;
     this.chooseLanguage(tab, null);
-    requestAnimationFrame(() => tab.id === this.activeId && !this.picker && !this.dialog && this.view?.focus());
+    requestAnimationFrame(() => tab.id === this.activeId && !this.picker && !this.dialog && !this.renamingId && this.view?.focus());
   }
 
   setLanguage(tab: Tab, name: string | null) {
@@ -891,7 +893,7 @@ class Workspace {
       this.updateCursor(this.view.state);
       // Not when a palette or dialog opened meanwhile: it holds the focus now.
       requestAnimationFrame(() => {
-        if (this.activeId === id && tab.preview !== "only" && !this.picker && !this.dialog) this.view?.focus();
+        if (this.activeId === id && tab.preview !== "only" && !this.picker && !this.dialog && !this.renamingId) this.view?.focus();
       });
     }
     this.renderPreview();
@@ -1335,6 +1337,11 @@ class Workspace {
 
   /** Whether the tab's file can be moved to the Recycle Bin: a tab of a file that is still there. */
   canRecycle(tab: Tab | undefined = this.active): boolean {
+    return this.hasFileOnDisk(tab);
+  }
+
+  /** A tab of a file that is still there: text, large, image or document. */
+  private hasFileOnDisk(tab: Tab | undefined): boolean {
     if (!tab?.path || !(tab.kind === "text" || tab.kind === "large" || tab.kind === "image" || tab.kind === "document")) return false;
     // A file that is gone (the "deleted or moved" banner, a large tab restored without its file) has nothing to move.
     return tab.external !== "deleted" && tab.journal !== "missing" && !this.runtime.get(tab.id)?.gone;
@@ -1405,6 +1412,99 @@ class Workspace {
     this.activate(tab.id);
   }
 
+  // ---------------------------------------------------------------- rename
+
+  /** Tabs whose file is being renamed; a save of such a tab waits for the answer, so it never writes the old name again. */
+  private renameBusy = new Map<string, Promise<void>>();
+  /** Tabs that are being saved: their file is not renamed meanwhile. */
+  private savingTabs = new Set<string>();
+
+  /** Whether the tab's file can be renamed: the same tabs as the Recycle Bin takes (a file that is still there). */
+  canRename(tab: Tab | undefined = this.active): boolean {
+    return this.hasFileOnDisk(tab);
+  }
+
+  /** Turns the title of a tab into a text field (`TabBar`): Enter renames (`commitRename`), Esc or leaving cancels. */
+  startRename(tab: Tab | undefined = this.active) {
+    if (!tab || !this.canRename(tab) || this.renameBusy.has(tab.id)) return;
+    if (tab.id !== this.activeId) this.activate(tab.id);
+    this.renamingId = tab.id;
+  }
+
+  cancelRename(id: string) {
+    if (this.renamingId !== id) return;
+    this.renamingId = null;
+    this.focusContent();
+  }
+
+  /** The editor (or the viewer) of the shown tab takes the keyboard, unless a palette, dialog or rename field has it. */
+  focusContent() {
+    requestAnimationFrame(() => {
+      if (this.picker || this.dialog || this.renamingId) return;
+      const tab = this.active;
+      if (tab?.kind === "text" && tab.preview !== "only") this.view?.focus();
+      else if (tab?.kind === "large") this.largeApi?.focus();
+      else if (tab?.kind === "document") this.documentFocus.get(tab.id)?.();
+    });
+  }
+
+  /**
+   * Renames the file of the tab being edited to `name`, inside its own folder. Rust does the rename and refuses
+   * what would replace a file or is not a name; the tab then stays exactly as it was and an error says why. The same
+   * name is nothing to do. On success the tab keeps everything (text, undo history, selection, scroll, place) and
+   * only what follows from the path changes: title, language by the new extension as Save As does, a large file's
+   * handle, and the session, which is written at once so that a restart right after finds the unsaved text under
+   * the new path. The file's time and size do not change by a rename, so the change check sees nothing.
+   */
+  async commitRename(id: string, name: string) {
+    if (this.renamingId !== id) return;
+    this.renamingId = null;
+    this.focusContent();
+    const tab = this.tabs.find((t) => t.id === id);
+    if (!tab?.path || !this.canRename(tab)) return;
+    const old = tab.path;
+    if (name === basename(old)) return;
+    // The same file can be open twice (a document and its text): all of them follow.
+    const same = this.tabs.filter((t) => t.path && samePath(t.path, old));
+    if (same.some((t) => this.savingTabs.has(t.id))) {
+      this.showNotice("info", `${tab.title} is being saved. Rename it when that is done.`);
+      return;
+    }
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    for (const t of same) this.renameBusy.set(t.id, gate);
+    try {
+      let path: string;
+      try {
+        const largeIds = same.flatMap((t) => (t.kind === "large" && t.largeId !== null ? [t.largeId] : []));
+        path = await api.renameFile(old, name, largeIds);
+      } catch (e) {
+        this.showNotice("error", `Could not rename ${tab.title}: ${e instanceof Error ? e.message : e} Nothing was changed.`);
+        return;
+      }
+      for (const t of same) {
+        if (!this.tabs.includes(t)) continue;
+        t.path = path;
+        t.title = basename(path);
+        if (t.kind === "text") this.followPath(t);
+      }
+      this.closedPaths = this.closedPaths.map((p) => (samePath(p, old) ? path : p));
+      // Not the throttle: the session names the path, and a crash right after must not restore the old one.
+      await this.saveSession();
+    } finally {
+      for (const t of same) this.renameBusy.delete(t.id);
+      release();
+    }
+  }
+
+  /** The language (and the folder that Live Preview's relative images start from) after a tab's path changed. */
+  private followPath(tab: Tab) {
+    const detected = detectLanguage(tab.path!, this.textOf(tab).slice(0, 300).split("\n")[0])?.name ?? null;
+    if (detected && detected !== tab.language) this.setLanguage(tab, detected);
+    // The folder that relative image addresses of Live Preview start from may have changed.
+    else this.applyLivePreview(tab);
+  }
+
   moveTab(from: number, to: number) {
     if (from === to || from < 0 || to < 0 || from >= this.tabs.length || to >= this.tabs.length) return;
     const [tab] = this.tabs.splice(from, 1);
@@ -1438,6 +1538,24 @@ class Workspace {
 
   /** Writes a text tab to `tab.path`; `force` (Save As) writes even if nothing changed. */
   private async writeText(tab: Tab, force: boolean): Promise<boolean> {
+    return this.whileSaving(tab, () => this.writeTextNow(tab, force));
+  }
+
+  /**
+   * Runs a save of the tab. It waits for a rename of the tab's file that is under way (the path would be the old one),
+   * and while it runs the file is not renamed.
+   */
+  private async whileSaving<T>(tab: Tab, save: () => Promise<T>): Promise<T> {
+    await this.renameBusy.get(tab.id);
+    this.savingTabs.add(tab.id);
+    try {
+      return await save();
+    } finally {
+      this.savingTabs.delete(tab.id);
+    }
+  }
+
+  private async writeTextNow(tab: Tab, force: boolean): Promise<boolean> {
     if (!tab.path) return false;
     try {
       if (!force && this.unchanged(tab)) {
@@ -1510,6 +1628,10 @@ class Workspace {
    * becomes `path`), and the tab continues on the written file.
    */
   private async saveLarge(tab: Tab, path?: string): Promise<boolean> {
+    return this.whileSaving(tab, () => this.saveLargeNow(tab, path));
+  }
+
+  private async saveLargeNow(tab: Tab, path?: string): Promise<boolean> {
     if (tab.largeId === null || !tab.path) return false;
     if (tab.journal) {
       this.showNotice("info", `First decide what happens to the unsaved changes of ${tab.title} from the last session.`);
@@ -1561,10 +1683,7 @@ class Workspace {
     if (other) this.removeTab(other.id);
     tab.path = path;
     tab.title = basename(path);
-    const detected = detectLanguage(path, this.textOf(tab).slice(0, 300).split("\n")[0])?.name ?? null;
-    if (detected && detected !== tab.language) this.setLanguage(tab, detected);
-    // The folder that relative image addresses of Live Preview start from changed.
-    else this.applyLivePreview(tab);
+    this.followPath(tab);
     return this.writeText(tab, true);
   }
 
@@ -1719,10 +1838,13 @@ class Workspace {
   private async checkExternalChangesNow(only?: Tab) {
     const tabs = (only ? [only] : this.tabs).filter((t) => t.path);
     if (!tabs.length) return;
-    const stats = await api.statFiles(tabs.map((t) => t.path!));
+    const paths = tabs.map((t) => t.path!);
+    const stats = await api.statFiles(paths);
     tabs.forEach((tab, i) => {
       const stat = stats[i];
       if (!this.tabs.includes(tab)) return;
+      // A rename is not a change on disk: the path asked about is the old one while it runs, or was by the time it ended.
+      if (this.renameBusy.has(tab.id) || tab.path !== paths[i]) return;
       if (tab.journal === "missing") {
         // A large tab kept for its journal: open it as soon as its file is back.
         if (stat.exists && stat.isFile) void this.retryMissing(tab, false);
@@ -2022,7 +2144,7 @@ class Workspace {
     }
     tab.preview = tab.preview === "off" ? "split" : tab.preview === "split" ? "only" : "off";
     this.renderPreview();
-    if (tab.preview !== "only") requestAnimationFrame(() => !this.picker && !this.dialog && this.view?.focus());
+    if (tab.preview !== "only") requestAnimationFrame(() => !this.picker && !this.dialog && !this.renamingId && this.view?.focus());
     this.scheduleSession();
   }
 
@@ -2207,7 +2329,7 @@ class Workspace {
           this.picker = null;
           resolve(value);
           // Not when the answer opened the next picker (command palette -> "Compare with…"), which wants the focus.
-          if (this.active?.kind === "text") requestAnimationFrame(() => !this.picker && !this.dialog && this.view?.focus());
+          if (this.active?.kind === "text") requestAnimationFrame(() => !this.picker && !this.dialog && !this.renamingId && this.view?.focus());
           else this.refocusDocument();
         },
       };
@@ -2226,7 +2348,7 @@ class Workspace {
     const tab = this.active;
     if (tab?.kind !== "document") return;
     requestAnimationFrame(() => {
-      if (this.activeId === tab.id && !this.picker && !this.dialog) this.documentFocus.get(tab.id)?.();
+      if (this.activeId === tab.id && !this.picker && !this.dialog && !this.renamingId) this.documentFocus.get(tab.id)?.();
     });
   }
 

@@ -341,8 +341,12 @@ pub fn write(path: &Path, text: &str, encoding: &str, bom: bool, eol: &str) -> R
 }
 
 /// Windows error codes that get a message of their own (`describe_write_error`, `describe_read_error`).
+const ERROR_FILE_NOT_FOUND: i32 = 2;
+const ERROR_PATH_NOT_FOUND: i32 = 3;
 const ERROR_ACCESS_DENIED: i32 = 5;
 const ERROR_WRITE_PROTECT: i32 = 19;
+const ERROR_FILE_EXISTS: i32 = 80;
+const ERROR_ALREADY_EXISTS: i32 = 183;
 const ERROR_SHARING_VIOLATION: i32 = 32;
 const ERROR_LOCK_VIOLATION: i32 = 33;
 const ERROR_HANDLE_DISK_FULL: i32 = 39;
@@ -817,6 +821,97 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
             }
         }
     }
+}
+
+/// Why a new file name is refused (empty, a character Windows does not allow in a name, a trailing dot or space, a
+/// device name, longer than a name may be), or `Ok` when it can be a name in the folder of a file.
+pub fn check_file_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("The name is empty.".into());
+    }
+    if let Some(c) = name.chars().find(|c| c.is_control() || r#"\/:*?"<>|"#.contains(*c)) {
+        let shown = if c.is_control() { "a control character".to_string() } else { format!("\"{c}\"") };
+        return Err(format!(
+            "A name cannot contain {shown}. These characters are not allowed: \\ / : * ? \" < > |"
+        ));
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err("A name cannot end with a dot or a space.".into());
+    }
+    if win32_renames(Path::new(name)) {
+        return Err(format!("\"{name}\" is a reserved name in Windows (a device such as NUL or CON)."));
+    }
+    if name.encode_utf16().count() > 255 {
+        return Err("The name is too long (255 characters at most).".into());
+    }
+    Ok(())
+}
+
+/// What the user reads when renaming a file failed, like `describe_write_error` for saving: what happened and what to
+/// do, followed by the system's own words. A rename that fails changes nothing.
+pub fn describe_rename_error(e: &std::io::Error, new_name: &str) -> String {
+    let code = e.raw_os_error().unwrap_or(0);
+    let what = match code {
+        ERROR_FILE_EXISTS | ERROR_ALREADY_EXISTS => {
+            return format!("A file or folder named \"{new_name}\" already exists in this folder.");
+        }
+        ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => "The file is not there any more (it was moved, renamed or deleted).",
+        ERROR_ACCESS_DENIED => "You have no permission to rename this file or to change its folder.",
+        ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => {
+            "Another program has the file open and does not allow renaming it. Close it there and try again."
+        }
+        ERROR_WRITE_PROTECT => "The drive is write-protected.",
+        c if NETWORK_ERRORS.contains(&c) => "The network location cannot be reached.",
+        _ => return e.to_string(),
+    };
+    format!("{what} ({e})")
+}
+
+/// Renames the file `path` inside its own folder and returns the new path. `path` is what reaches the file system
+/// (`fs_path`, so a file whose name Win32 would change can still be renamed); `new_name` is a bare name
+/// (`check_file_name`). It never replaces anything: where `new_name` is taken (a file, a folder, a link) it fails and
+/// both stay as they were. The same name as before is a no-op, a change of letter case only is a rename.
+///
+/// The refusal is the file system's own (`move_no_replace`), not a look at the folder first, so a file that appears
+/// between the look and the rename cannot be overwritten either.
+pub fn rename_in_folder(path: &Path, new_name: &str) -> Result<std::path::PathBuf, String> {
+    check_file_name(new_name)?;
+    let (Some(dir), Some(old_name)) = (path.parent(), path.file_name()) else {
+        return Err("This path has no file name.".into());
+    };
+    if old_name.to_string_lossy() == new_name {
+        return Ok(path.to_path_buf());
+    }
+    let target = dir.join(new_name);
+    move_no_replace(path, &target).map_err(|e| describe_rename_error(&e, new_name))?;
+    Ok(target)
+}
+
+/// Moves `from` to `to` and fails with `ERROR_ALREADY_EXISTS` when `to` exists: `MoveFileExW` without
+/// `MOVEFILE_REPLACE_EXISTING`, which the file system decides in one step. (`std::fs::rename` replaces on Windows.)
+/// The rename is written through to the disk before it returns.
+#[cfg(windows)]
+fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    let wide = |p: &Path| p.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<u16>>();
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both paths are NUL-terminated UTF-16 strings that outlive the call.
+    let ok = unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) };
+    if ok == 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+/// Only Windows is supported; this keeps the other platforms compiling (a look first, no guarantee).
+#[cfg(not(windows))]
+fn move_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    if to.exists() {
+        return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "exists"));
+    }
+    fs::rename(from, to)
 }
 
 /// ReplaceFileW: `replacement` takes the place of `target` and keeps its attributes, ACL, streams and creation
@@ -1622,5 +1717,166 @@ mod tests {
         assert!(!is_document_path(Path::new("a.docm")));
         assert!(!is_document_path(Path::new("a.exe")));
         assert!(!is_document_path(Path::new("docx")));
+    }
+
+    // ------------------------------------------------------------ renaming a file (issue #43)
+
+    fn rename_dir(name: &str) -> std::path::PathBuf {
+        save_dir(&format!("rename-{name}"))
+    }
+
+    #[test]
+    fn a_rename_moves_the_file_inside_its_folder() {
+        let dir = rename_dir("moves");
+        let old = dir.join("notes.txt");
+        fs::write(&old, b"content").unwrap();
+        let new = rename_in_folder(&old, "journal.md").unwrap();
+        assert_eq!(new, dir.join("journal.md"));
+        assert!(!old.exists());
+        assert_eq!(fs::read(&new).unwrap(), b"content");
+        // Names with spaces, Unicode and several dots are fine.
+        let odd = rename_in_folder(&new, "Notiz 📝 — v1.2.final.txt").unwrap();
+        assert_eq!(fs::read(&odd).unwrap(), b"content");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rename_never_replaces_a_name_that_is_taken() {
+        let dir = rename_dir("taken");
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        fs::write(&a, b"alpha").unwrap();
+        fs::write(&b, b"beta").unwrap();
+        let err = rename_in_folder(&a, "b.txt").unwrap_err();
+        assert!(err.contains("already exists"), "{err}");
+        // The same name in another letter case is taken as well, and a folder takes a name like a file does.
+        assert!(rename_in_folder(&a, "B.TXT").unwrap_err().contains("already exists"));
+        fs::create_dir(dir.join("sub")).unwrap();
+        assert!(rename_in_folder(&a, "sub").unwrap_err().contains("already exists"));
+        assert_eq!((fs::read(&a).unwrap(), fs::read(&b).unwrap()), (b"alpha".to_vec(), b"beta".to_vec()));
+        assert_eq!(names(&dir), ["a.txt", "b.txt", "sub"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_change_of_letter_case_only_is_a_rename() {
+        let dir = rename_dir("case");
+        let old = dir.join("notes.txt");
+        fs::write(&old, b"content").unwrap();
+        let new = rename_in_folder(&old, "Notes.txt").unwrap();
+        assert_eq!(new, dir.join("Notes.txt"));
+        assert_eq!(names(&dir), ["Notes.txt"]);
+        assert_eq!(fs::read(&new).unwrap(), b"content");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_same_name_is_not_a_rename() {
+        let dir = rename_dir("same");
+        let old = dir.join("notes.txt");
+        fs::write(&old, b"content").unwrap();
+        assert_eq!(rename_in_folder(&old, "notes.txt").unwrap(), old);
+        assert_eq!(fs::read(&old).unwrap(), b"content");
+        assert_eq!(names(&dir), ["notes.txt"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn names_that_windows_does_not_allow_are_refused_and_nothing_changes() {
+        let dir = rename_dir("invalid");
+        let old = dir.join("notes.txt");
+        fs::write(&old, b"content").unwrap();
+        for name in [
+            "", "a\\b", "a/b", "a:b", "a*b", "a?b", "a\"b", "a<b", "a>b", "a|b", "..\\x", "../x", "a\nb", "a\tb", "a\u{1}b",
+            "x.", "x ", " ", ".", "..", "nul", "NUL.txt", "con", "Prn.md", "aux.log", "com1", "LPT9.txt", "stream:name",
+            &"x".repeat(256),
+        ] {
+            let err = rename_in_folder(&old, name).unwrap_err();
+            assert!(!err.is_empty(), "{name:?}");
+        }
+        assert_eq!(names(&dir), ["notes.txt"]);
+        assert_eq!(fs::read(&old).unwrap(), b"content");
+        // Names that only look odd are fine.
+        for ok in [".gitignore", "console.txt", "com.txt", "com10", "a b", "a.b.c", "x.TXT", &"x".repeat(255)] {
+            assert_eq!(check_file_name(ok), Ok(()), "{ok:?}");
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_messages_say_what_is_wrong() {
+        assert_eq!(check_file_name(""), Err("The name is empty.".to_string()));
+        assert!(check_file_name("a/b").unwrap_err().contains("\"/\""));
+        assert!(check_file_name("a\tb").unwrap_err().contains("control character"));
+        assert!(check_file_name("x.").unwrap_err().contains("end with a dot or a space"));
+        assert!(check_file_name("nul").unwrap_err().contains("reserved"));
+    }
+
+    #[test]
+    fn renaming_a_file_that_is_gone_fails_and_creates_nothing() {
+        let dir = rename_dir("gone");
+        let err = rename_in_folder(&dir.join("missing.txt"), "other.txt").unwrap_err();
+        assert!(err.contains("not there any more"), "{err}");
+        assert!(names(&dir).is_empty());
+        // A folder that is gone as well.
+        let err = rename_in_folder(&dir.join("nowhere").join("missing.txt"), "other.txt").unwrap_err();
+        assert!(err.contains("not there any more"), "{err}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A file held by another program without sharing delete cannot be renamed: the error says why, and the file
+    /// is where it was.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_another_program_holds_is_not_renamed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = rename_dir("held");
+        let old = dir.join("held.txt");
+        fs::write(&old, b"content").unwrap();
+        let holder = fs::OpenOptions::new().read(true).share_mode(1 /* FILE_SHARE_READ */).open(&old).unwrap();
+        let err = rename_in_folder(&old, "free.txt").unwrap_err();
+        assert!(err.contains("Another program has the file open"), "{err}");
+        assert_eq!(names(&dir), ["held.txt"]);
+        drop(holder);
+        assert!(rename_in_folder(&old, "free.txt").is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A file with a name Win32 would change (trailing dot, a device name) is renamed to a normal one through the
+    /// `\\?\` form, and its neighbour that Win32 would read it as is left alone.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_with_an_odd_name_can_be_renamed_to_a_normal_one() {
+        let dir = fs_path(&rename_dir("odd"));
+        fs::write(dir.join("notes"), b"the other file").unwrap();
+        for (odd, normal) in [("notes.", "notes-1.txt"), ("notes ", "notes-2.txt"), ("nul", "nul-3.txt"), ("con.txt", "con-4.txt")] {
+            fs::write(dir.join(odd), format!("own {odd}")).unwrap();
+            let shown = std::path::PathBuf::from(dir.join(odd).to_string_lossy().trim_start_matches(r"\\?\"));
+            let new = rename_in_folder(&fs_path(&shown), normal).unwrap();
+            assert_eq!(fs::read(&new).unwrap(), format!("own {odd}").as_bytes(), "{odd:?}");
+        }
+        assert_eq!(fs::read(dir.join("notes")).unwrap(), b"the other file");
+        assert_eq!(names(&dir), ["con-4.txt", "notes", "notes-1.txt", "notes-2.txt", "nul-3.txt"]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The rename leaves the file's content, modification time and size alone (the change check of a tab, a large
+    /// file's journal and its fingerprint rely on that), and an open handle with the sharing Kladde uses follows it.
+    #[cfg(windows)]
+    #[test]
+    fn a_rename_keeps_time_and_size_and_does_not_wait_for_open_handles() {
+        let dir = rename_dir("keeps");
+        let old = dir.join("big.log");
+        fs::write(&old, b"line one\nline two\n").unwrap();
+        let before = stat(&old);
+        // The way the large viewer holds a file (std's default sharing includes delete).
+        let handle = fs::File::open(&old).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let new = rename_in_folder(&old, "renamed.log").unwrap();
+        let after = stat(&new);
+        assert_eq!((before.mtime, before.size), (after.mtime, after.size));
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut &handle, &mut text).unwrap();
+        assert_eq!(text, "line one\nline two\n");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

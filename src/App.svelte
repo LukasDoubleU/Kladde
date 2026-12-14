@@ -145,6 +145,14 @@
       run: () => revealItemInDir(workspace.active!.path!),
       enabled: () => !!workspace.active?.path,
     },
+    // The tab's title turns into a text field (TabBar); the file is renamed inside its folder, never over another.
+    {
+      id: "file.rename",
+      label: "Rename file",
+      keys: ["F2"],
+      run: () => workspace.startRename(),
+      enabled: () => workspace.canRename(),
+    },
     // Only ever the Recycle Bin, never a permanent delete; the notice offers Restore (workspace.recycleTab).
     {
       id: "file.recycle",
@@ -380,7 +388,8 @@
 
   function onKeydown(e: KeyboardEvent) {
     if (workspace.picker || workspace.dialog || integration.setup || keyCapture.request) return;
-    if (handleKeydown(e)) return;
+    // Typing in the rename field of a tab: no command takes a key, only the WebView's own shortcuts are held back below.
+    if (!workspace.renamingId && handleKeydown(e)) return;
     const combo = [e.ctrlKey && "ctrl", e.shiftKey && "shift", e.key.length === 1 ? e.key.toLowerCase() : e.key]
       .filter(Boolean)
       .join("+");

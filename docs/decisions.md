@@ -31,6 +31,11 @@ What Kladde should be, and choices the owner made on purpose. Keep them unless t
   default; a clean one moves at once, because Restore (a notice for ten seconds) covers a misclick. The `trash` crate
   was rejected for exactly that fallback.
 
+- **Renaming never replaces** (issue #43). The rename is one `MoveFileExW` without `MOVEFILE_REPLACE_EXISTING` (std's
+  `fs::rename` replaces on Windows), so the file system, not a look at the folder, refuses a taken name. Names are
+  checked in Rust (`files::check_file_name`), also those the page would let through. Only inside the file's own folder:
+  a name with a path separator is refused, so a rename is never a move.
+
 ## Look and feel
 
 - Theme: Catppuccin Mocha with Rosewater as accent is the default. All four Catppuccin flavors and 14 accents are
@@ -53,6 +58,8 @@ What Kladde should be, and choices the owner made on purpose. Keep them unless t
 The default preset contains deliberate choices; presets (Notepad++, VS Code) and keybindings.json can change them.
 
 - `Ctrl+D` = delete line (owner's choice; "select next occurrence" moved to `Ctrl+Shift+D`).
+- `F2` = rename the current file from its tab (issue #43), as in Explorer. Nothing else used it (Notepad++'s `F2` is
+  "next bookmark", which Kladde does not have); rebindable (`file.rename`).
 - `Alt+Shift+W` = reveal the current file in Explorer.
 - `Ctrl+Shift+Delete` = move the current file to the Recycle Bin (issue #29). Free in CodeMirror's keymaps (`Delete` and
   `Ctrl+Delete` are its delete commands) and rebindable like every command (`file.recycle`).

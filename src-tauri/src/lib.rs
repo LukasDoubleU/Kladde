@@ -155,6 +155,21 @@ async fn write_file(path: String, text: String, encoding: String, bom: bool, eol
     blocking(move || files::write(&files::fs_path(Path::new(&path)), &text, &encoding, bom, &eol)).await?
 }
 
+/// Renames a tab's file inside its own folder and returns the new path as the page writes paths. Never replaces
+/// anything (`files::rename_in_folder`). `large_ids` are the open large files of that path: they follow the rename.
+#[tauri::command]
+async fn rename_file(path: String, new_name: String, large_ids: Vec<u32>, state: State<'_, large::LargeFiles>) -> Result<String, String> {
+    let large = state.inner().clone();
+    blocking(move || {
+        let new_path = files::rename_in_folder(&files::fs_path(Path::new(&path)), &new_name)?;
+        for id in large_ids {
+            large.renamed(id, &new_path);
+        }
+        Ok(Path::new(&path).with_file_name(&new_name).to_string_lossy().into_owned())
+    })
+    .await?
+}
+
 /// Writes binary data such as a pasted image, creating missing parent folders.
 #[tauri::command]
 async fn write_binary(path: String, base64: String) -> Result<(), String> {
@@ -869,6 +884,7 @@ pub fn run() {
             read_file,
             write_file,
             write_binary,
+            rename_file,
             recycle_file,
             recycle_restore,
             stat_file,

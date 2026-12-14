@@ -646,7 +646,7 @@
 
   onMount(() => {
     requestAnimationFrame(() => {
-      if (!workspace.picker && !workspace.dialog && workspace.active?.id === tab.id) input?.focus();
+      if (!workspace.picker && !workspace.dialog && !workspace.renamingId && workspace.active?.id === tab.id) input?.focus();
     });
     return endDrag;
   });
@@ -763,7 +763,7 @@
   }
 
   $effect(() => {
-    workspace.largeApi = { gotoLine, focusSearch, run: (cmd) => enqueue(() => command(cmd)) };
+    workspace.largeApi = { gotoLine, focusSearch, focus: () => input?.focus(), run: (cmd) => enqueue(() => command(cmd)) };
     return () => (workspace.largeApi = null);
   });
 

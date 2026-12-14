@@ -117,6 +117,14 @@ Kladde started as a replacement for the part of Notepad++ that its author uses.
   and a notice offers **Restore** for ten seconds, which puts the file back where it was (never over something that
   is there now) and reopens it in its old place. A tab with unsaved changes asks first, with Cancel as the default.
   Works for text, large, image and Word document tabs.
+- **Rename** (tab context menu "Rename…" above "Reveal in Explorer", command palette "Rename file", `F2`) turns the
+  tab's title into a text field with the name before the last extension selected: `Enter` renames, `Esc` or clicking
+  away cancels. The file is renamed inside its folder and never replaces anything: a name that is taken, a name
+  Windows does not allow (empty, `\ / : * ? " < > |`, a trailing dot or space, `NUL`, `CON`, …) and a file another
+  program holds open are refused with a notice and nothing changes. A change of letter case only (`notes.txt` to
+  `Notes.txt`) works. The tab keeps its text, unsaved changes, undo history, cursor and place; the language follows
+  the new extension like Save as does. The session is written at once, so unsaved changes also survive a restart right
+  after. Works for text, large, image and Word document tabs; not for a tab without a file or whose file is gone.
 - Backup versions: up to five older backups per unsaved tab (at least five minutes apart). **Restore an
   older backup of this tab** in the command palette lists them and opens the chosen one in a new tab; it
   never overwrites the current tab. Backups of tabs you saved or closed are deleted.
