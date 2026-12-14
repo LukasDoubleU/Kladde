@@ -469,6 +469,7 @@ test("the language follows the new extension like Save As does", async () => {
     await app.key("F2");
     await app.waitFor(`document.activeElement?.matches('.tab input.rename')`);
     await submit(app, "doc.md");
+    await app.waitFor(`document.querySelector('.tab.active .title')?.textContent === 'doc.md'`);
     await app.waitFor(`document.querySelector('footer button[title="Select language"]')?.textContent.trim() === 'Markdown'`);
 
     // An extension without a language of its own leaves the language alone (Save As does the same).

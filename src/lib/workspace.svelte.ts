@@ -1491,12 +1491,13 @@ class Workspace {
         if (t.kind === "text") this.followPath(t);
       }
       this.closedPaths = this.closedPaths.map((p) => (samePath(p, old) ? path : p));
-      // Not the throttle: the session names the path, and a crash right after must not restore the old one.
-      await this.saveSession();
     } finally {
       for (const t of same) this.renameBusy.delete(t.id);
       release();
     }
+    // Not the throttle: the session names the path, and a crash right after must not restore the old one. After the
+    // gate is open: the file has its new name, so a save or the next rename need not wait for the session.
+    await this.saveSession();
   }
 
   /** The language (and the folder that Live Preview's relative images start from) after a tab's path changed. */
