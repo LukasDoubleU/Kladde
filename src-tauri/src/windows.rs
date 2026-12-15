@@ -466,6 +466,11 @@ impl Windows {
         Some(inner.keeps.values().flatten().cloned().collect())
     }
 
+    /// No backup is deleted any more in this run.
+    pub fn block_pruning(&self) {
+        self.lock().prune_blocked = true;
+    }
+
     // -------- one window per file
 
     fn set_open(&self, label: &str, open: Vec<OpenPath>) {
@@ -772,6 +777,12 @@ pub fn destroyed(app: &AppHandle, label: &str) {
     // Kladde is ending: this window was not closed, it comes back where it is.
     if state.quitting() {
         return;
+    }
+    // A window that Kladde closed itself was forgotten first (`window_close`, a failed `tab_move`). This one
+    // went away some other way: its session file is still there and names backups, so nothing is pruned in
+    // this run. It comes back with its tabs at the next start.
+    if state.exists(label) {
+        state.block_pruning();
     }
     state.forget(label);
     save_geometry_soon(app);
@@ -1208,6 +1219,15 @@ mod tests {
     fn ids(json: &str) -> Vec<String> {
         let value: Value = serde_json::from_str(json).unwrap();
         value["tabs"].as_array().unwrap().iter().map(|t| t["id"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn nothing_is_pruned_once_pruning_is_blocked() {
+        let windows = Windows::new(Startup::default(), HashMap::new());
+        windows.set_keep(MAIN, vec!["a".into()]);
+        assert_eq!(windows.keep_all(), Some(HashSet::from(["a".to_string()])));
+        windows.block_pruning();
+        assert_eq!(windows.keep_all(), None);
     }
 
     #[test]
