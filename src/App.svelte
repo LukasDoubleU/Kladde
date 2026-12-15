@@ -604,6 +604,7 @@
           html={workspace.previewHtml}
           baseDir={tab.path ? dirname(tab.path) : null}
           follow={tab.preview === "split"}
+          tabId={tab.id}
         />
       </div>
     {/if}

@@ -1,11 +1,46 @@
+<script lang="ts" module>
+  /**
+   * Where each tab's preview was scrolled to while it did not follow an editor (the preview-only view), by tab id.
+   * The pane is one element for all tabs and is gone while a tab without a preview is shown, so without this a tab
+   * switch would leave it wherever the new content happens to put it: at the top.
+   */
+  const positions = new Map<string, number>();
+</script>
+
 <script lang="ts">
   import { tick } from "svelte";
   import { renderDiagrams } from "../lib/mermaid";
   import { workspace } from "../lib/workspace.svelte";
 
-  let { html, baseDir, follow }: { html: string; baseDir: string | null; follow: boolean } = $props();
+  let { html, baseDir, follow, tabId }: { html: string; baseDir: string | null; follow: boolean; tabId: string } = $props();
 
   let pane: HTMLDivElement;
+  let article: HTMLElement;
+
+  /** The tab whose content the pane shows, and the position that is still being restored for it. */
+  let shown: string | null = null;
+  let restoring: number | null = null;
+
+  function restore() {
+    if (!pane || follow || restoring === null) return;
+    pane.scrollTop = restoring;
+  }
+
+  function onScroll() {
+    if (follow || shown !== tabId) return;
+    if (restoring !== null && Math.abs(pane.scrollTop - restoring) > 1) {
+      // While a position is being restored, the content may still be too short for it (images, diagrams): what the
+      // pane is clamped to meanwhile is not where the user left it. Anywhere else, the user has scrolled.
+      if (pane.scrollHeight - pane.clientHeight < restoring) return;
+      restoring = null;
+    }
+    positions.set(tabId, pane.scrollTop);
+  }
+
+  /** The user scrolls on their own: nothing is put back any more. */
+  function ownScroll() {
+    restoring = null;
+  }
 
   /** Scrolls the preview to the part of the document at the top of the editor. */
   function sync() {
@@ -48,10 +83,26 @@
 
   $effect(() => {
     void html;
+    const id = tabId;
     void tick().then(() => {
+      if (id !== shown) {
+        shown = id;
+        restoring = follow ? null : (positions.get(id) ?? null);
+        // A tab shown for the first time starts at the top, not where the tab before it was.
+        if (!follow && restoring === null && pane) pane.scrollTop = 0;
+      }
       sync();
+      restore();
       drawDiagrams();
     });
+  });
+
+  // Content that arrives late (images, diagrams, math) makes the page longer: the position is put back until the
+  // user scrolls.
+  $effect(() => {
+    const observer = new ResizeObserver(restore);
+    observer.observe(article);
+    return () => observer.disconnect();
   });
 
   // Diagram colors follow the theme: flavor, accent and theme.css all announce changes with this event.
@@ -73,8 +124,16 @@
 </script>
 
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-<div class="preview" bind:this={pane} onclick={onClick}>
-  <article class="markdown">
+<div
+  class="preview"
+  bind:this={pane}
+  onclick={onClick}
+  onscroll={onScroll}
+  onwheel={ownScroll}
+  onpointerdown={ownScroll}
+  onkeydown={ownScroll}
+>
+  <article class="markdown" bind:this={article}>
     {@html html}
   </article>
 </div>

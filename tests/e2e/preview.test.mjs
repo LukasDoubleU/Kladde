@@ -8,9 +8,11 @@ import { launch, removeProfile, tempProfile, writeFixture } from "./kladde.mjs";
 
 const profile = tempProfile("kladde-preview");
 const second = tempProfile("kladde-preview2");
+const third = tempProfile("kladde-preview3");
+writeFixture(join(third, "data"), "settings.json", JSON.stringify({ markdownPreview: "only" }));
 // The tests look at the preview pane, which is not open by default.
 for (const dir of [profile, second]) writeFixture(join(dir, "data"), "settings.json", JSON.stringify({ markdownPreview: "split" }));
-after(() => Promise.all([removeProfile(profile), removeProfile(second)]));
+after(() => Promise.all([removeProfile(profile), removeProfile(second), removeProfile(third)]));
 
 const DOC = `# Diagrams and math
 
@@ -102,6 +104,64 @@ test("a diagram follows edits and the theme", async () => {
       `getComputedStyle(document.querySelector('.markdown .mermaid-block svg .node rect, .markdown .mermaid-block svg .node polygon')).fill !== ${JSON.stringify(dark)}`,
       20000,
     );
+  } finally {
+    await app.kill();
+  }
+});
+
+/** Clicks the tab with that title and waits until it is the active one. */
+async function activate(app, title) {
+  const { x, y } = await app.eval(`(() => {
+    const tab = [...document.querySelectorAll('.tab')].find((t) => t.querySelector('.title')?.textContent === ${JSON.stringify(title)});
+    const r = tab.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  for (const type of ["mousePressed", "mouseReleased"]) {
+    await app.cdp.send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  }
+  await app.waitFor(`document.querySelector('.tab.active .title')?.textContent === ${JSON.stringify(title)}`);
+}
+
+test("the preview-only view keeps its scroll position per tab across tab switches (issue #44)", async () => {
+  const long = (name) => `# ${name}\n\n` + Array.from({ length: 200 }, (_, i) => `Paragraph ${i + 1} of ${name}.\n`).join("\n");
+  const a = writeFixture(third, "a.md", long("a"));
+  const b = writeFixture(third, "b.md", long("b"));
+  const plain = writeFixture(third, "plain.txt", "no preview here\n");
+  const app = await launch({ port: 9508, profile: third, files: [a, b, plain] });
+  try {
+    const top = () => app.eval(`Math.round(document.querySelector('.preview')?.scrollTop ?? -1)`);
+    const shows = (name) => app.waitFor(`document.querySelector('.preview .markdown h1')?.textContent === ${JSON.stringify(name)}`);
+    const scrollTo = async (y) => {
+      await app.eval(`document.querySelector('.preview').scrollTop = ${y}`);
+      await app.waitFor(`Math.round(document.querySelector('.preview').scrollTop) === ${y}`);
+      // The scroll event that remembers the position comes with the next frame.
+      await app.eval(`new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))`);
+    };
+
+    await activate(app, "a.md");
+    await shows("a");
+    assert.equal(await app.eval(`!!document.querySelector('.cm-editor')?.offsetParent`), false, "preview only");
+    await scrollTo(900);
+
+    // To a tab without a preview (the pane is gone meanwhile) and back.
+    await activate(app, "plain.txt");
+    await app.waitFor(`!document.querySelector('.preview')`);
+    await activate(app, "a.md");
+    await shows("a");
+    await app.waitFor(`Math.round(document.querySelector('.preview').scrollTop) === 900`);
+
+    // To another preview-only tab (the same pane gets other content): each tab has its own position.
+    await activate(app, "b.md");
+    await shows("b");
+    await app.waitFor(`Math.round(document.querySelector('.preview').scrollTop) === 0`);
+    await scrollTo(400);
+    await activate(app, "a.md");
+    await shows("a");
+    await app.waitFor(`Math.round(document.querySelector('.preview').scrollTop) === 900`);
+    await activate(app, "b.md");
+    await shows("b");
+    await app.waitFor(`Math.round(document.querySelector('.preview').scrollTop) === 400`);
+    assert.equal(await top(), 400);
   } finally {
     await app.kill();
   }

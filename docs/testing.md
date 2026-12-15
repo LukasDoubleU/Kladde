@@ -74,7 +74,7 @@ Rules:
 | navigation | 9420–9426, 9441–9444 |
 | languagetool-local | 9369–9370, 9374–9375, 9377–9379 |
 | large | 9345, 9391–9393, 9397–9399, 9459–9460, 9473–9477 (the editing tests reuse earlier ports one app at a time) |
-| preview | 9346, 9376 |
+| preview | 9346, 9376, 9508 |
 | recycle | 9461–9467 (one app at a time; 9461–9463 are reused) |
 | rename | 9500–9507 (one app at a time; the ports are reused) |
 | robustness | 9483–9489 (the WebView2 test starts no DevTools port) |
@@ -83,7 +83,7 @@ Rules:
 | update | 9349, 9359–9362, 9366–9368, 9394–9396 |
 | `scripts/screenshots.mjs` (not a test) | 9490–9491 |
 
-Free for new files: 9508 and up (9448, 9482 and 9496–9499 are free) (9380 and 9390 are taken by hot-exit now).
+Free for new files: 9509 and up (9448, 9482 and 9496–9499 are free) (9380 and 9390 are taken by hot-exit now).
 
 ## Environment variables
 
