@@ -25,13 +25,14 @@ How Kladde is built and why. For product decisions see [decisions.md](decisions.
 
 | Module | Responsibility |
 |---|---|
-| `lib.rs` | Tauri commands, plugins, startup (single instance, `--unregister-integration` CLI flag); `read_document` (raw bytes as a binary IPC response) and `open_in_default_app` for the document viewer |
+| `lib.rs` | Tauri commands, plugins, startup (single instance, `--unregister-integration` CLI flag), `create_window` (the one place that makes a window); `read_document` (raw bytes as a binary IPC response) and `open_in_default_app` for the document viewer |
 | `navigation.rs` | What the main webview may navigate to (own origin; web and mail links go to the system; the rest is cancelled) and what a new-window request does: pure URL classification, unit-tested (see "Security and Tauri configuration") |
 | `files.rs` | Renaming a file in its folder without replacing anything (`rename_in_folder`, `check_file_name`); reading with encoding detection (BOM → UTF-8 validity → chardetng), BOM and line-ending handling, writing with `write_safely` (a user's files) and `write_atomic` (Kladde's own); `read_limited` (a document's bytes, refused above 50 MB, errors that say *too large* / *busy* / *gone*) |
 | `large.rs` | The large file viewer backend: index, search, editing, streaming save, hot-exit journal |
 | `pieces.rs` | The piece table behind large-file editing (pure data structure, no I/O, no encodings) |
 | `recycle.rs` | "Move to Recycle Bin" and Restore: `IFileOperation` with a progress sink that makes a permanent delete impossible; the test folder hook (see "Recycle Bin") |
 | `session.rs` | Data/config folders, session JSON, backups and backup versions, config files, the isolated profile |
+| `windows.rs` | Several windows: labels and session files, what each window restores at the start, which window has a file open, the hand-over of a tab between windows, pruning on what all windows hold, quitting, where windows are on the screen (see "Several windows") |
 | `integration.rs` | Windows registration (ProgID, capabilities, "Open with", context menu) under a passed-in registry root |
 | `update.rs` | Update check/install on top of tauri-plugin-updater |
 | `languagetool.rs` | HTTP client for LanguageTool (`ureq`, Windows TLS) |
@@ -99,8 +100,9 @@ Key mechanisms:
   included; on the blocking pool they only wait themselves. `KLADDE_STAT_DELAY_MS` (isolated profile only) makes
   every change check hang, which `tests/e2e/robustness.test.mjs` uses to prove it.
 - **Finishing a killed save (`files::finish_interrupted_save`, command `finish_interrupted_saves`):** at the start,
-  `restoreSession` calls it for every path of the session before any tab is restored, so a text or large tab finds its
-  file. For one path (a symlink is followed to its target, also when that is missing): the file is there and
+  `restoreSession` calls it before any tab is restored, so a text or large tab finds its
+  file. It runs once per process, for the paths of all windows' sessions as they were read at the start; every window
+  waits for it, and a window made later does not run it again (it could "finish" a save another window is in). For one path (a symlink is followed to its target, also when that is missing): the file is there and
   `.kladde-old` too: the save completed, the backup is deleted; `.kladde-save` too: killed before the swap, the
   temporary file may be partial, it is deleted. The file is missing and both leftovers are there: killed inside the
   swap, the temporary file is complete (flushed before the swap starts), so the old file is renamed back and the swap
@@ -163,7 +165,7 @@ Key mechanisms:
   grows) and `fsync`ed before the piece list that refers to it, so a crash in between leaves the previous,
   still valid journal. Disk I/O happens without the lock on the document, so typing never waits for a flush.
   The journal is written by `writeSession` for dirty large tabs (throttled like text backups, never debounced);
-  `backup_prune` keeps it by tab id, as for `<id>.txt`. On restore the page asks Rust for every large tab,
+  `backup_prune` (`session::prune`) keeps it by tab id, as for `<id>.txt`. On restore the page asks Rust for every large tab,
   not only those with `hasBackup`: a crash between writing the journal and `session.json` leaves an older
   session file, and the journal must not be pruned unseen. That older session must list the tab, though, so
   the first journal of a tab the session on disk does not list yet comes after a session that names it (see
@@ -253,6 +255,7 @@ Key mechanisms:
 | `components/DocumentView.svelte` | The viewer of document tabs (loaded on first use, kept alive while hidden): reads, renders with docx-preview, cleans, shows in a sandboxed `srcdoc` frame with a CSP of its own; the bridges for keys, wheel, theme, focus, scroll, zoom, links, selection, errors (see "Document tabs") |
 | `lib/documents.ts`, `lib/css-scan.ts`, `lib/document-clean.ts` | The document viewer's logic: extensions, container signatures, error texts, zoom and fit, the frame's policy, sandbox, starting document and event copies (pure, unit-tested); the CSS tokenizer that finds addresses in declaration values (pure, unit-tested); the cleaning of rendered nodes (DOM, tested in the app) |
 | `lib/api.ts` | Typed wrappers of all Tauri commands |
+| `lib/windows.ts` | Which window this page is (`windowLabel`, `isMainWindow`) and `thisWindow`, the handle for events addressed to it |
 
 ### Tabs and the editor
 
@@ -335,7 +338,8 @@ Key mechanisms:
 
 ### Session and hot exit (zero data loss)
 
-- Closing the window never asks: `onCloseRequested` awaits `saveSession()`. Closing a single dirty tab does ask.
+- Closing the window never asks: `onCloseRequested` awaits `saveSession()` (with several windows: see "Several
+  windows"). Closing a single dirty tab does ask.
 - `scheduleSession()` is a **throttle**, not a debounce: the first change arms a timer (300 ms plus size/500 ms,
   at most 3 s), later changes do not push it back, so continuous typing is backed up. Focus loss saves immediately.
 - `writeSession()` snapshots each tab's state and version together before awaiting writes, so edits made during a
@@ -352,7 +356,8 @@ Key mechanisms:
 - **Write order: the session never lags behind the backups.** The restore only looks for the backups of the tabs
   `session.json` lists, and the pruning after a save deletes every backup it does not list, so a backup written
   before the session that names it is lost by a crash in between (issue #15: a new tab's text was on disk, the
-  restart showed fewer tabs). `writeSession()` therefore does: (1) `session.json` naming every tab whose backup is
+  restart showed fewer tabs). `writeSession()` therefore does: (0) `backup_keep`, which tells Rust the backups this
+  window needs from now on (see "Several windows"), (1) `session.json` naming every tab whose backup is
   about to be written (`hasBackup: true`), (2) the backups whose text changed, (3) `session.json` again unless it
   is the same JSON as in step 1, (4) the pruning. `Workspace.backupListed` mirrors what the session on disk lists;
   step 1 only happens when a text tab needs a backup that it does not list yet (a tab turning dirty, a new
@@ -372,7 +377,8 @@ Key mechanisms:
   every tab the session on disk lists. Without that, a crash between such a tab's first journal and the session
   after it left a journal that no restore asked for and the next save pruned (issue #26: the edits of a large file
   made right after opening it were lost).
-- Data folder layout: `session.json` (tab list, active tab, wrap, spell check, zoom, per-tab language/encoding/eol/
+- Data folder layout: `window-<n>.json` (the session of every window but the main one, same format) and
+  `windows.json` (where those windows are, see "Several windows"); `session.json` (tab list, active tab, wrap, spell check, zoom, per-tab language/encoding/eol/
   preview/cursor/scroll, `hasBackup`, optional `languageChosen`, `markdownSource` and `binary`/`lossy` for a file that is gone), `backup/<id>.txt` (current text of dirty or untitled tabs) and
   `backup/<id>.<n>.txt` (up to 5 older versions, at least 5 minutes apart; a new version is a copy of
   `<id>.txt`, so the current backup never leaves its place, and restore falls back to the newest version if
@@ -409,6 +415,98 @@ Key mechanisms:
   A dirty
   large tab is never followed or reloaded silently (see "Editing large files"): the banner offers Reload (which
   asks first) and Keep my version.
+
+### Several windows
+
+One process, any number of windows (issue #45). Each has its own webview and its own `Workspace`; the Rust state
+(large files, LanguageTool, config files) belongs to the process. The first window has the label `main`, the others
+`w-<n>` (`windows.rs`; a number is not used twice while a file of it may be around). `lib/windows.ts` tells a page
+which one it is.
+
+- **One way to make a window:** `create_window` (`lib.rs`) builds every window from the `main` entry of
+  `tauri.conf.json` under another label, so all of them get the same CSP, navigation guards (`on_navigation`,
+  `cancel_unparseable_navigations`, `cancel_frame_navigations`), new-window answer, file drop, theme, DevTools port
+  handling and test-mode flags. The capability names `main` and `w-*` with the permissions it had. A second way to
+  make a window would be a window without the guards. WebView2 needs the same data folder and browser arguments for
+  every window of a process, which this gives too.
+- **Events are addressed.** A page's global `listen` also receives what Rust emits to another window (`emit_to`;
+  the listener's target is `Any`). What is meant for one window is emitted with `emit_to(label, …)` and heard through
+  `thisWindow.listen`: `open-paths`, `tab-incoming`, `activate-path`, `config-changed`, `flush-session`, `run-action`.
+- **Session per window.** `session.json` stays the main window's, in the format it had; another window writes
+  `window-<n>.json` in the same format (`session_save` takes the name from the calling window and ignores a window that
+  was closed). Backups and journals stay in the one `backup/` folder, by tab id. `windows.json` holds position, size
+  and maximized state of the other windows; Rust writes it shortly after a move or resize (`track`) and at the exit.
+  The main window stays with the window-state plugin (filtered to `main`). At the start a place is moved onto a
+  monitor that exists (`onto_monitors`: a window that is not reachable on any work area goes to the primary one, and
+  is never larger than it).
+- **Start.** `read_startup` reads every session file once, before any window exists; `plan_startup` decides what each
+  window restores, and `session_load` hands each window its part. A session that loses nothing is passed on byte for
+  byte, so a `session.json` from before this feature loads as it did. A window whose session has no tab left is not
+  opened and its file is removed. A window file that is there but cannot be read (another program holds it) stays for
+  the next start, and nothing is pruned in this run. The update check, the default editor offer and the update banner
+  are only started by the main window (`isMainWindow` in `App.svelte`).
+- **A file is open in one window only.** Every window reports the files of its tabs (`window_paths`, with every
+  session write; until then the session files say it). `openPath` asks `path_elsewhere` first: the window that has
+  the file stores what to show, gets `activate-path`, shows the tab and comes to the front. Save as and Rename onto
+  such a path are refused. Image and document tabs never write, so only another *text or large* tab of the path counts
+  for those two. Two windows that open the same new file in the same instant can both get it (the check and the
+  report are two calls); the next start keeps one.
+- **Files from outside** (Explorer, a second start) go to the window that had the focus last (`last_focused`,
+  from the `Focused` window event).
+- **Settings for all.** Whoever writes `settings.json`, `keybindings.json` or `theme.css` (the settings page, the
+  shortcut editor, saving the file in a tab) calls `config_changed`, and every other window reads the file again
+  (`reloadConfig`). Word wrap, spell check and grammar checking are per-window view options that follow the
+  settings page: the event carries the switch that was flipped, and the other windows follow it
+  (`followFromOtherWindow`), grammar checking only where it needs no dialog.
+
+**Moving a tab** (`Workspace.moveTabs`; from the tab menu and the command with `newOffset`, from a drag through
+`dropTab` with what `drop_target` says is under the pointer: another window of Kladde, or a point). Source S, target
+T:
+
+1. S shows another tab (an empty one if it has no other), marks the tab as moving (dimmed, no edits, no save, no
+   close) and waits for a large tab's journal that is still being restored.
+2. S writes its session, so the tab's text is in `backup/<id>.txt` or its journal, named by S's session file.
+3. S packs the tab: the `Tab`, the CodeMirror state as JSON with its undo history (`serializeEditorState`), scroll
+   position, the per-tab bookkeeping, and for a large tab its `largeId` and view. `tab_move` keeps the package in
+   Rust and tells T (`tab-incoming`); a new window is created first and asks for what is waiting for it when its page
+   is up (`tabs_offered`).
+4. T takes the package (`tab_take`), adds the tab at the end and **writes its own session**: the session first, then
+   the backup under the same tab id (the usual order). Only then it answers `tab_done(true)`. If its session cannot
+   be written it drops the tab again and answers `false`.
+5. S removes the tab **without closing its large file** (the `largeId` is T's now) and writes its session. A window
+   other than the main one that is left with nothing closes. On `false`, or when T never took the package (10 s, 30 s
+   for a new window, which is then destroyed), S shows the tab again as it was, with a notice.
+
+A large tab's document lives in Rust under its `largeId`, so its unsaved edits, undo history and journal simply
+change owners; the "unsaved changes from the last session" path is not involved.
+
+**Why no text is lost, whenever the process dies.** The tab's backup or journal is one file, keyed by the tab id,
+and it is on disk before step 3. At every later moment at least one session file on disk names the tab: S's until
+step 5, T's from step 4. A kill before step 4 leaves it in S; a kill between 4 and 5 leaves it in **both** sessions,
+with the same id and the same backup. `plan_startup` therefore keeps a tab id once: the main window first, then the
+window with the lower number. The same holds when a closing window gives its tabs to the main window. A *path* that
+two writing tabs with different ids name is kept once too (a hand-edited or older file), unless the second tab has a
+backup or is a large tab: its unsaved text is never dropped unseen. Restoring the pair the other way round, or twice,
+would be two windows writing one file.
+
+**Pruning.** Every session save of a window ends with `backup_prune`, and all windows share the backup folder. A
+window therefore never decides alone: it reports the tab ids it needs (`backup_keep` before the save writes
+anything, `backup_prune` at its end), and Rust deletes only what **no** window needs, and nothing at all while a
+window that exists has not reported yet (one that is still starting, or being made for a moved tab). Reporting
+before writing closes the race in which window A prunes between B's backup and B's report. T reports the moved tab
+before S stops reporting it. `tests/e2e/windows.test.mjs` and the unit tests in `windows.rs` pin this.
+
+**Closing.** The main window's `onCloseRequested` makes every other window write its session (`windows_flush(true)`,
+`flush-session`, at most 5 s) while it writes its own, and is then destroyed; `windows::destroyed` saves the places
+and exits the process. From the first moment of that (`quitting`) no tab changes windows and no window gives its tabs
+away. Another window's `onCloseRequested` prevents the close and asks `window_close_kind`, which waits 150 ms for a
+close request of the main window ("Close all windows" of the taskbar asks every window): `quit` means write the
+session and stay; `window` means `closeToMain`, which moves all tabs to the main window by the protocol above and then
+calls `window_close` (session file removed, window destroyed). If the main window does not take them, the window
+stays. Before an update is installed every window writes its session the same way (`windows_flush(false)`).
+
+**Not covered by tests**, because a test window is never on screen: where a new window really appears, that the
+target window comes to the front, and the drop target from the real pointer (`WindowFromPoint`).
 
 ### Commands and keys
 
@@ -746,7 +844,7 @@ nothing is read or loaded at startup.
     Chromium refuses a `<meta http-equiv=refresh>` in a frame sandboxed without `allow-scripts`, and the policies cover
     other origins, but neither refuses a navigation to the app's own origin or to `about:` (from the page itself, or
     from a link's default action that the click handler misses: an event it does not see, an SVG `<a>`), and
-    `on_navigation` only sees the top-level frame. `create_main_window` registers a `FrameNavigationStarting` handler
+    `on_navigation` only sees the top-level frame. `create_window` registers a `FrameNavigationStarting` handler
     (WebView2 COM, the same style as the unparseable-URL guard) that cancels every frame navigation except
     `about:srcdoc` (`navigation::cancels_frame_navigation`, unit-tested) and logs each cancellation. Kladde has no other
     frames (the Markdown sanitizer drops `iframe`, Mermaid draws inline SVG), so nothing else needs to pass. The test
@@ -954,7 +1052,7 @@ nothing is read or loaded at startup.
   content is HTML is still sniffed as `text/html`, and an uppercase `.SVG` is answered as `text/html` too (so it does
   not render in the preview either). Such a response is harmless as an `<img>`; the navigation guard below is what
   keeps it from ever being a page.
-- **Navigation guard** (`navigation.rs`, wired in `create_main_window`): the main webview may only be at Kladde's own
+- **Navigation guard** (`navigation.rs`, wired in `create_window` for every window, each with a `Guard` of its own): a webview may only be at Kladde's own
   origin: `http://tauri.localhost` (what Tauri serves on Windows), `tauri://localhost` on other platforms, and the Vite
   dev server (`devUrl`) only in a `tauri dev` build (`cfg!(dev)`; a `--debug` build is not one). `on_navigation` cancels
   everything else, and the own origin is allowed **once** (`navigation::Guard`): Kladde never navigates itself, and
@@ -962,7 +1060,7 @@ nothing is read or loaded at startup.
   app again and lose the edits since the last backup. Only a dev build may reload (Vite does). Tauri also *allows* every
   URI the `url` crate cannot parse, without asking the callback, and WebView2 still navigates to some of them
   (`http://xn--a.invalid/`, an invalid IDNA label: error page, or the attacker's page when the name resolves). So
-  `create_main_window` registers a second raw `NavigationStarting` handler (WebView2 COM, `webview2-com`, registered
+  `create_window` registers a second raw `NavigationStarting` handler (WebView2 COM, `webview2-com`, registered
   after Tauri's so it runs after it) that cancels whatever `Url::parse` rejects (`cancels_unparseable`); it only ever
   cancels, the decision for everything else stays in `navigation.rs`. `http`, `https` and `mailto` targets are handed to the system with the opener crate's `open_url`
   (the same rules as `workspace.openHref`: nothing else is ever opened; the hosts of Tauri's own protocols,
@@ -994,8 +1092,10 @@ nothing is read or loaded at startup.
 - Documents are untrusted content under a CSP that allows https images: see "Document tabs" for how the viewer keeps
   them from fetching anything (a frame with a policy of its own, sandboxed, whose navigations the **frame guard**
   cancels). The page's CSP needed no change (`img-src` and `font-src` already allow `data:`; no `blob:`).
-- Capabilities (`capabilities/default.json`) grant window show/focus/title/destroy/theme, dialogs, opener.
+- Capabilities (`capabilities/default.json`) grant window show/focus/title/destroy/theme, dialogs, opener, to the
+  main window and the windows a moved tab opens (`main`, `w-*`): the same permissions for all, nothing new.
 - Tauri's `dragDropEnabled: true` delivers file drops but disables HTML5 drag and drop in the page: tab reordering
   uses pointer events instead.
-- The window starts hidden (`visible: false`) and is shown after the first render; the window-state plugin restores
-  size/position but not visibility.
+- A window starts hidden (`visible: false`) and is shown after the first render; the window-state plugin restores
+  size/position of the main window but not visibility (the other windows: `windows.json`). At a start with several
+  windows the main one gets the focus, after the last of them has shown itself.

@@ -6,7 +6,7 @@
 |---|---|---|
 | `npm run check` | svelte-check (types of all `.ts`/`.svelte`) | — |
 | `npm run test:unit` | Node's test runner on `tests/unit/*.test.mjs`: formatters, keys/presets, the Markdown detector for pasted text (corpus of positives and negatives) and the Save As file name, grammar text side, themes, settings metadata, update manifest, last-check time format, link finding and heading anchors, the pure part of Live Preview (hidden, styled and drawn ranges for a Markdown document, by cursor, selection and visible range; which text is a formula or a diagram block, checked against markdown-it), strikethrough with one or two tildes in both Markdown parsers, the CSP and the asset scope in `tauri.conf.json`, the document viewer's pure parts (container signatures, zoom and fit, the frame's policy, sandbox and starting document, the copies of keyboard, wheel and mouse events, the CSS scan for addresses in declarations, escapes included) | — |
-| `cd src-tauri && cargo test` | the Recycle Bin module (the test hooks' gating, which locations can have a bin, the test folder's recycle and restore, nothing overwritten, the bin's metadata cleanup), file I/O and encodings (binary and lossy flags), safe saving (the leftovers of a killed save in each state, a failed swap, a symlink; a writer killed 60 times inside `write_safely` must leave a complete old or new file after `finish_interrupted_save`, with no `.kladde-old`), renaming a file (`rename_in_folder`: nothing replaced in any letter case, case-only, invalid names, a missing source, a held file, odd names), what a save refuses and how it says so (the read-only attribute, an ACL that denies writing, a file held like Word holds it, a full disk through `write_safely_with`: the original intact, no leftovers; a folder that only allows changing files is saved in place with hidden and system kept), paths that reach the file system as they read (`fs_path`: trailing dot and space, `nul`, `con.txt`; long paths with Unicode and emoji; `\\localhost\C$` when the admin share is there), BOM-less UTF-16, BOMs kept, mixed line endings, legacy encodings that do not round-trip (lossy) and random bytes that open editable saving unchanged, atomic writes of Kladde's own files (a writer killed 30 times must leave the old or the new file), large viewer (index, search, piece table, editing, streaming save, journal), LanguageTool client (local socket), local LanguageTool (hash check, download, atomic install, version cleanup, routing, idle stop, start/stop/crash of a stand-in process, job object), registry code (throwaway key), updater helpers, the URL classification of the navigation guard and the frame guard's decision (`about:srcdoc` only), the isolated-profile check of the document cleaner hook, the size limit of the document reader | Rust |
+| `cd src-tauri && cargo test` | several windows (session files and labels, a tab in two sessions restored once, one window per file, pruning only on what all windows hold, the hand-over of a tab, quitting, places on a monitor), the Recycle Bin module (the test hooks' gating, which locations can have a bin, the test folder's recycle and restore, nothing overwritten, the bin's metadata cleanup), file I/O and encodings (binary and lossy flags), safe saving (the leftovers of a killed save in each state, a failed swap, a symlink; a writer killed 60 times inside `write_safely` must leave a complete old or new file after `finish_interrupted_save`, with no `.kladde-old`), renaming a file (`rename_in_folder`: nothing replaced in any letter case, case-only, invalid names, a missing source, a held file, odd names), what a save refuses and how it says so (the read-only attribute, an ACL that denies writing, a file held like Word holds it, a full disk through `write_safely_with`: the original intact, no leftovers; a folder that only allows changing files is saved in place with hidden and system kept), paths that reach the file system as they read (`fs_path`: trailing dot and space, `nul`, `con.txt`; long paths with Unicode and emoji; `\\localhost\C$` when the admin share is there), BOM-less UTF-16, BOMs kept, mixed line endings, legacy encodings that do not round-trip (lossy) and random bytes that open editable saving unchanged, atomic writes of Kladde's own files (a writer killed 30 times must leave the old or the new file), large viewer (index, search, piece table, editing, streaming save, journal), LanguageTool client (local socket), local LanguageTool (hash check, download, atomic install, version cleanup, routing, idle stop, start/stop/crash of a stand-in process, job object), registry code (throwaway key), updater helpers, the URL classification of the navigation guard and the frame guard's decision (`about:srcdoc` only), the isolated-profile check of the document cleaner hook, the size limit of the document reader | Rust |
 | `npm run test:e2e` | the real app through the DevTools protocol: `tests/e2e/*.test.mjs` | `npx tauri build --debug --no-bundle` first |
 
 Run all four before merging anything. For e2e prefer `node --test --test-concurrency=1 "tests/e2e/*.test.mjs"`:
@@ -26,9 +26,12 @@ properties). `tsconfig.json` has `allowImportingTsExtensions` for that.
   `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`) are not honored on the GitHub runner, so the harness drops inherited
   `WEBVIEW2_*` variables and does not use them.
 
-A test instance never shows up on the desktop: its window is created unfocused and unfocusable, without taskbar
-button, and moved far off screen (`create_main_window` and `show_in_background` in `lib.rs`); the browser
-arguments keep an off-screen page rendering (no occlusion detection, no background throttling). Never work around
+A test instance never shows up on the desktop: every window, also one a moved tab opens, is created unfocused and
+unfocusable, without taskbar button, and moved far off screen (`create_window` and `show_in_background` in
+`lib.rs`, the one place that makes windows); the browser
+arguments keep an off-screen page rendering (no occlusion detection, no background throttling). Nothing raises or
+focuses a window of an isolated profile (`windows::raise`), and the place a new window would get is only kept as a
+number (`window_list`). Never work around
 this when running tests, and never start `kladde.exe` by hand without `KLADDE_DATA_DIR`.
 
 `launch()` waits for a free DevTools port (a dying WebView2 keeps serving the old page for a moment), then for
@@ -41,6 +44,17 @@ It connects over CDP and returns helpers: `key("Ctrl+Shift+P")`, `type(text)`, `
 `close()` (like closing the window → hot exit) and `kill()` (like a crash). A profile survives `kill`/`close`, so
 relaunching with the same `profile` tests restore. `tempProfile()`, `writeFixture()`, `removeProfile()` help with
 folders.
+
+**Several windows** (`windows.test.mjs`). All windows of an instance are pages of the same DevTools port. `app` is
+the main window; `app.window("w-1")` waits until that window exists and its startup is over and returns the same
+helpers for it (`key`, `type`, `eval`, `waitFor`, `state`, `click`, `cdp`). `app.windows()` lists the windows that
+exist, `app.labels()` asks Rust (`window_list`, so a closed window is gone at once), `app.waitForWindows([...])`
+waits for exactly these, and `app.closeWindow(label)` asks a window to close like its title bar button does (command
+`test_close_window`, refused outside an isolated profile). `close()` asks the main window that way when there are
+several windows: `taskkill` asks only one window, the first it finds. Where a dragged tab is let go comes from the
+page, not from the pointer: `window.__kladdeDropHint = { label: "w-1" }` (over that window) or `{ x, y }` (a point
+outside every window), set before the mouse is released; an isolated profile never reads the real pointer
+(`drop_target`). `profileState()` lists the `window-<n>.json` files too.
 
 When `waitFor` times out, its message carries `app.diagnostics()`: what the profile held when the previous app of
 that profile was killed or closed and what it holds now (`profileState()`: the tabs `session.json` lists, with
@@ -81,9 +95,10 @@ Rules:
 | settings | 9352–9353 |
 | theme | 9348, 9381–9383 |
 | update | 9349, 9359–9362, 9366–9368, 9394–9396 |
+| windows | 9510–9520 (one app at a time; a port is reused for the restarts of its profile); 9521–9529 are kept for it |
 | `scripts/screenshots.mjs` (not a test) | 9490–9491 |
 
-Free for new files: 9509 and up (9448, 9482 and 9496–9499 are free) (9380 and 9390 are taken by hot-exit now).
+Free for new files: 9530 and up (9448, 9482, 9496–9499 and 9509 are free) (9380 and 9390 are taken by hot-exit now).
 
 ## Environment variables
 
@@ -119,6 +134,13 @@ Free for new files: 9509 and up (9448, 9482 and 9496–9499 are free) (9380 and 
 - **Clicks:** tabs react to pointer events; synthetic `PointerEvent`s have no active pointer, so
   `setPointerCapture` throws (guarded by `lib/pointer.ts`). Prefer CDP mouse events (`Input.dispatchMouseEvent`)
   for real clicks.
+- **Pointer capture in a background window:** a tab holds the pointer while it is dragged, but a window that is not
+  in front loses the capture with the first move (`lostpointercapture`, no `pointercancel`), and the moves then go
+  to whatever is under the pointer. The tab bar therefore follows a drag with listeners on the window, which also
+  keeps a drag alive for a user whose capture is taken away; `windows.test.mjs` drags with CDP mouse events.
+- **Events of another window:** a page's global `listen` also receives what Rust emits to one other window
+  (`emit_to`). Listen with `thisWindow.listen` for anything addressed to a window, or a test with two windows sees
+  every tab handed over twice.
 - **CodeMirror renders only visible lines:** `state().text` is the rendered part; scroll (`Ctrl+End`) to read more.
 - **Registry:** tests must never write real association keys (`HKCU\Software\Classes`, `RegisteredApplications`,
   `HKCU\Software\Kladde`). The isolated profile and `cargo test` use `HKCU\Software\KladdeTest\…` and delete it.

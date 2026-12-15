@@ -53,6 +53,33 @@ What Kladde should be, and choices the owner made on purpose. Keep them unless t
   costs a click too. A plain bulleted or numbered list on its own stays Plain Text, and so do code, data and logs. Only
   Markdown is detected, only on the first paste into an empty untitled tab, and never over a choice the user made.
 
+## Several windows
+
+Issue #45: a tab can move into a window of its own. One process, any number of windows.
+
+- **The first window is the main one, and closing it quits Kladde**; every window comes back at the next start.
+  Closing another window is not a quit: its tabs go back to the main window, appended, with their unsaved text,
+  nothing asked and nothing closed (the settings page, compare tabs and an untouched empty tab are not kept). The main
+  window goes on showing the tab it showed. Rejected: "the last window quits", because then which window holds the
+  once-only things, and where the tabs of a closed window go, would change while Kladde runs.
+- Closing the last tab of another window closes that window; the main window gets an empty tab as before. Moving the
+  last tab's file to the Recycle Bin leaves an empty tab instead, because its Restore notice needs a window.
+- **A file is open in one window only.** Opening it again shows it where it is; Save as and Rename onto a file that
+  another window has open are refused. Two windows on one file would each overwrite what the other wrote.
+- A tab moves with everything it has, undo history included. Not movable: the settings page (every window has its
+  own, there is nothing to carry) and compare tabs (a snapshot of two texts of this window).
+- **The only tab of a window gets no new window** (menu entry disabled, command not offered, a drop outside does
+  nothing): it would trade the window for the same one elsewhere. Dropped on another window it moves, and its window
+  closes unless it is the main one. "Only tab" counts every tab, the settings page too.
+- Dragging: a tab is taken out when the pointer is clearly above or below the tab bar (28 px) or outside the window;
+  back over the bar it is the reordering it was, and `Esc` ends the drag. A moved tab is appended in its new window and
+  shown, and that window comes to the front.
+- **What happens once per start is the main window's**: the update check and its banner (the command works in every
+  window and runs there), the default editor offer, finishing interrupted saves, and the decision which backups are
+  deleted (made for all windows together). No window opens a LanguageTool dialog on its own: they belong to the window
+  in which checking is turned on, and the other windows only follow that switch when it needs no dialog there.
+- Files from Explorer or a second start go to the window that had the focus last.
+
 ## Keyboard
 
 The default preset contains deliberate choices; presets (Notepad++, VS Code) and keybindings.json can change them.

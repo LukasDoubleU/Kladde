@@ -168,6 +168,23 @@ Kladde started as a replacement for the part of Notepad++ that its author uses.
 - Windows integration: Kladde offers itself as a default editor (once, on first start), appears in "Open
   with" and has an optional "Edit with Kladde" Explorer context menu entry. Per user, no admin rights.
 
+## Windows
+
+- **A tab moves into a window of its own**: drag it out of the tab bar and let go, or use **Move to new window** in
+  the tab's context menu or the command palette ("Move tab to new window"; no default key, it can be given one).
+  Dropped on another Kladde window, the tab moves there. `Esc` cancels a drag. The tab keeps everything: text, unsaved
+  changes, undo history, cursor and place, language, encoding and line endings, read-only state, preview and Live
+  Preview mode. Works for text, large file, image and Word document tabs, with or without a file; the settings page and
+  compare tabs stay where they are. The only tab of a window can move into another window, not into a new one.
+- The first window is the main one: closing it quits Kladde. Closing another window gives its tabs back to the main
+  window, at the end of its tab bar and with their unsaved text; nothing is asked and nothing is closed. Closing the
+  last tab of such a window closes it.
+- Every window comes back at the next start, also after a crash, with its tabs, unsaved text, position and size. A
+  window whose monitor is gone comes back on one that is there.
+- A file is open in one window only: opening it again (`Ctrl+O`, a drop, Explorer, a link) brings
+  that window and tab to the front. Files from Explorer open in the window used last.
+- Settings, theme and keyboard shortcuts apply to all windows at once. Each window's title is the path of its tab.
+
 ## Look
 
 - All four [Catppuccin](https://catppuccin.com) flavors (Mocha, Macchiato, Frappé, Latte) with a choice of the

@@ -25,6 +25,7 @@ anything employer-related out of code, commits, issues, release notes and docs.
 
 - `src-tauri/src/`: `files.rs` (encodings, `write_safely`, `write_atomic`), `large.rs` (large file viewer: index, search, editing,
   streaming save, journal), `pieces.rs` (piece table), `session.rs` (session, backups, config, isolated profile),
+  `windows.rs` (several windows: a session per window, moving a tab between windows, pruning for all windows, `create_window` in `lib.rs` makes every window),
   `integration.rs` (Windows registration), `update.rs` (updater), `languagetool.rs` (HTTP client),
   `lt_install.rs` / `lt_server.rs` (download and run the local LanguageTool), `navigation.rs` (what the main webview may navigate to: its own page once, nothing else), `recycle.rs` (Move to Recycle Bin and Restore: only ever recycles, never deletes for good), `lib.rs` (commands, plugins).
   `src-tauri/windows/installer-hooks.nsh` unregisters on uninstall and hands the install folder key over from the old publisher name (docs/development.md, "Installer and publisher").
