@@ -8,6 +8,9 @@
 //   await app.close();      // like closing the window (hot exit)
 //   await app.kill();       // like a crash
 //
+// `app` drives the main window. Kladde can have more windows (a tab moved out into its own): each is a page of
+// the same DevTools port, and `await app.window("w-1")` gives the same helpers (eval, key, type, state, …) for it.
+//
 // The profile (settings, session, backups, WebView data) lives in a temporary folder that survives
 // kill/close, so a second launch with the same `profile` restores the session.
 
@@ -61,12 +64,21 @@ async function portReleased(port, timeout = 15000) {
 export function profileState(profile) {
   const data = join(profile, "data");
   const lines = [];
+  // The main window's session, then those of the other windows (`window-<n>.json`).
+  let sessions = ["session.json"];
   try {
-    const session = JSON.parse(readFileSync(join(data, "session.json"), "utf8"));
-    lines.push(`session.json: ${session.tabs.length} tab(s), active ${session.activeId}`);
-    for (const t of session.tabs) lines.push(`  ${t.id} ${t.kind} ${JSON.stringify(t.title)}${t.hasBackup ? " hasBackup" : ""}`);
-  } catch (e) {
-    lines.push(`session.json: ${e.code === "ENOENT" ? "none" : e.message}`);
+    sessions = sessions.concat(readdirSync(data).filter((n) => /^window-\d+\.json$/.test(n)).sort());
+  } catch {
+    /* no data folder */
+  }
+  for (const name of sessions) {
+    try {
+      const session = JSON.parse(readFileSync(join(data, name), "utf8"));
+      lines.push(`${name}: ${session.tabs.length} tab(s), active ${session.activeId}`);
+      for (const t of session.tabs) lines.push(`  ${t.id} ${t.kind} ${JSON.stringify(t.title)}${t.hasBackup ? " hasBackup" : ""}`);
+    } catch (e) {
+      lines.push(`${name}: ${e.code === "ENOENT" ? "none" : e.message}`);
+    }
   }
   // Leftovers of an interrupted write (`.session.json.kladde-save`, `session.json~RF….TMP` of ReplaceFileW).
   try {
@@ -130,9 +142,16 @@ class Cdp {
         this.pending.delete(msg.id);
       } else if (msg.method) this.onEvent(msg);
     };
+    // A window that closes takes its page along: whatever still waits for an answer gets an error, not silence.
+    ws.onclose = () => {
+      this.closed = true;
+      for (const answer of this.pending.values()) answer({ error: { message: "the page is gone" } });
+      this.pending.clear();
+    };
   }
 
   send(method, params = {}) {
+    if (this.closed) return Promise.reject(new Error(`${method}: the page is gone`));
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
       this.pending.set(id, (msg) => (msg.error ? reject(new Error(`${method}: ${msg.error.message}`)) : resolve(msg.result)));
@@ -184,23 +203,9 @@ export async function launch({ exe = DEBUG_EXE, port = 9341, profile = tempProfi
     child.kill();
     throw new Error(`Kladde did not start within ${Date.now() - started} ms (port ${port}, ${exit}). stderr:\n${stderr}`);
   }
-  const ws = new WebSocket(page.webSocketDebuggerUrl);
-  await new Promise((r, j) => ((ws.onopen = r), (ws.onerror = j)));
-  const cdp = new Cdp(ws);
   // Errors the page only logs to its console (a tab that could not be restored, a rejected promise) do not
   // reach stderr; failure messages show them. Enabling the domain also reports what was logged before.
   const consoleErrors = [];
-  cdp.onEvent = ({ method, params }) => {
-    if (method === "Runtime.consoleAPICalled" && params.type === "error") {
-      consoleErrors.push(params.args.map((a) => a.value ?? a.description ?? a.type).join(" "));
-    } else if (method === "Runtime.exceptionThrown") {
-      consoleErrors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
-    }
-  };
-  await cdp.send("Runtime.enable");
-  // The page behaves as if its window had the focus, whatever else is in front on the desktop: Kladde
-  // only checks for changed files while focused, and tests must not depend on the desktop.
-  await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
   const previous = ended.get(profile);
 
   /** What a failure message adds: the profile when the previous app ended and now, console errors, stderr. */
@@ -213,12 +218,168 @@ export async function launch({ exe = DEBUG_EXE, port = 9341, profile = tempProfi
     return parts.join("\n");
   };
 
-  const app = {
+  /** The pages attached to so far, by DevTools target id. Every window of Kladde is one page of the port. */
+  const attached = new Map();
+
+  /** Connects to the page of a window and returns the helpers that drive it. */
+  async function attach(target) {
+    const ws = new WebSocket(target.webSocketDebuggerUrl);
+    await new Promise((r, j) => ((ws.onopen = r), (ws.onerror = j)));
+    const cdp = new Cdp(ws);
+    const win = windowHelpers(cdp, diagnostics);
+    win.ws = ws;
+    win.label = null;
+    cdp.onEvent = ({ method, params }) => {
+      const from = win.label && win.label !== "main" ? `[${win.label}] ` : "";
+      if (method === "Runtime.consoleAPICalled" && params.type === "error") {
+        consoleErrors.push(from + params.args.map((a) => a.value ?? a.description ?? a.type).join(" "));
+      } else if (method === "Runtime.exceptionThrown") {
+        consoleErrors.push(from + (params.exceptionDetails.exception?.description ?? params.exceptionDetails.text));
+      }
+    };
+    await cdp.send("Runtime.enable");
+    // The page behaves as if its window had the focus, whatever else is in front on the desktop: Kladde
+    // only checks for changed files while focused, and tests must not depend on the desktop.
+    await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    return win;
+  }
+
+  /** The windows that exist now (those whose page is far enough to say which window it is). */
+  async function windows() {
+    let targets = [];
+    try {
+      targets = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).filter((t) => t.type === "page");
+    } catch {
+      /* the app is gone */
+    }
+    for (const [id, win] of attached) {
+      if (!targets.some((t) => t.id === id)) {
+        attached.delete(id);
+        win.ws.close();
+      }
+    }
+    for (const target of targets) {
+      if (attached.has(target.id)) continue;
+      try {
+        attached.set(target.id, await attach(target));
+      } catch {
+        /* closed meanwhile */
+      }
+    }
+    const found = [];
+    for (const win of attached.values()) {
+      // The label is there once Tauri's script ran in the page.
+      win.label ??= await win.eval("window.__TAURI_INTERNALS__?.metadata?.currentWindow?.label ?? null").catch(() => null);
+      if (win.label) found.push(win);
+    }
+    return found;
+  }
+
+  const READY = "document.documentElement.dataset.ready !== undefined && document.querySelector('.tab')";
+
+  /** The window with this label ("main", "w-1", …), once it exists and its startup is over. */
+  async function window(label, timeout = 15000) {
+    const end = Date.now() + timeout;
+    for (;;) {
+      const win = (await windows()).find((w) => w.label === label);
+      if (win) {
+        await win.waitFor(READY, Math.max(1000, end - Date.now()));
+        return win;
+      }
+      if (Date.now() > end) {
+        const seen = [...attached.values()].map((w) => w.label ?? "?").join(", ");
+        throw new Error(`No window ${label} within ${timeout} ms (windows: ${seen}).\n${diagnostics()}`);
+      }
+      await sleep(100);
+    }
+  }
+
+  /** The labels of the windows Kladde has, the main one first (asked of Rust, so a closed window is gone at once). */
+  const labels = async () => (await main.eval("window.__TAURI_INTERNALS__.invoke('window_list')")).map((w) => w.label);
+
+  /** Waits until Kladde has exactly these windows. */
+  async function waitForWindows(expected, timeout = 10000) {
+    const end = Date.now() + timeout;
+    let seen = [];
+    while (Date.now() < end) {
+      seen = await labels().catch(() => seen);
+      if (seen.length === expected.length && expected.every((l) => seen.includes(l))) return;
+      await sleep(100);
+    }
+    throw new Error(`Expected the windows ${expected.join(", ")}, found ${seen.join(", ")}.\n${diagnostics()}`);
+  }
+
+  // With several windows restored the first page of the list is not always the main one.
+  let main = null;
+  while (!main && Date.now() - started < startTimeout && child.exitCode === null) {
+    main = (await windows()).find((w) => w.label === "main") ?? null;
+    if (!main) await sleep(100);
+  }
+  if (!main) {
+    const exit = child.exitCode === null ? "still running" : `exited with code ${child.exitCode}`;
+    child.kill();
+    throw new Error(`Kladde's main window did not come up within ${Date.now() - started} ms (port ${port}, ${exit}). stderr:\n${stderr}`);
+  }
+  const closeSockets = () => {
+    for (const win of attached.values()) win.ws.close();
+  };
+
+  const app = Object.assign(main, {
     child,
-    cdp,
     profile,
     stderr: () => stderr,
     diagnostics,
+    windows,
+    window,
+    labels,
+    waitForWindows,
+
+    /** Asks a window to close like its title bar button does (a test hook of Kladde, isolated profile only). */
+    closeWindow: (label) => main.eval(`window.__TAURI_INTERNALS__.invoke('test_close_window', { label: ${JSON.stringify(label)} })`),
+
+    /** Closes Kladde like the user does by closing the main window (every window saves its session). */
+    async close() {
+      // taskkill asks one window to close, the first it finds. With several windows that has to be the main
+      // one, so it is asked through the test hook then (the same close request as its title bar button).
+      let asked = false;
+      if ((await labels().catch(() => [])).length > 1) {
+        asked = await main.eval("window.__TAURI_INTERNALS__.invoke('test_close_window', { label: 'main' }).then(() => true)").catch(() => false);
+      }
+      closeSockets();
+      try {
+        if (!asked) execFileSync("taskkill", ["/PID", String(child.pid)], { stdio: "ignore" });
+      } catch {
+        /* already gone */
+      }
+      await exited(child, 10000);
+      ended.set(profile, `was closed:\n${profileState(profile)}`);
+    },
+
+    /** Kills the process without warning, like a crash. */
+    async kill() {
+      closeSockets();
+      child.kill("SIGKILL");
+      await exited(child, 10000);
+      ended.set(profile, `was killed:\n${profileState(profile)}`);
+    },
+  });
+  // The page can come up long before the app has mounted (slow CI runners), so the start timeout applies
+  // here too. A failed start must not leave the process or the socket behind: the test runner would wait
+  // for them forever.
+  try {
+    await app.waitFor(READY, Math.max(10000, startTimeout - (Date.now() - started)));
+  } catch (e) {
+    await app.kill();
+    // The message of waitFor ends with the diagnostics, stderr included.
+    throw new Error(`Kladde did not get ready (port ${port}). ${e.message}`);
+  }
+  return app;
+}
+
+/** What drives one window: its page, through the DevTools connection `cdp`. */
+function windowHelpers(cdp, diagnostics) {
+  const app = {
+    cdp,
 
     /** Evaluates an expression in the page (awaits promises) and returns its value. */
     async eval(expression) {
@@ -305,37 +466,7 @@ export async function launch({ exe = DEBUG_EXE, port = 9341, profile = tempProfi
         notice: document.querySelector('.notice span')?.textContent ?? null,
       })`);
     },
-
-    /** Closes the window like the user does (Kladde saves the session). */
-    async close() {
-      ws.close();
-      try {
-        execFileSync("taskkill", ["/PID", String(child.pid)], { stdio: "ignore" });
-      } catch {
-        /* already gone */
-      }
-      await exited(child, 10000);
-      ended.set(profile, `was closed:\n${profileState(profile)}`);
-    },
-
-    /** Kills the process without warning, like a crash. */
-    async kill() {
-      ws.close();
-      child.kill("SIGKILL");
-      await exited(child, 10000);
-      ended.set(profile, `was killed:\n${profileState(profile)}`);
-    },
   };
-  // The page can come up long before the app has mounted (slow CI runners), so the start timeout applies
-  // here too. A failed start must not leave the process or the socket behind: the test runner would wait
-  // for them forever.
-  try {
-    await app.waitFor("document.documentElement.dataset.ready !== undefined && document.querySelector('.tab')", Math.max(10000, startTimeout - (Date.now() - started)));
-  } catch (e) {
-    await app.kill();
-    // The message of waitFor ends with the diagnostics, stderr included.
-    throw new Error(`Kladde did not get ready (port ${port}). ${e.message}`);
-  }
   return app;
 }
 
