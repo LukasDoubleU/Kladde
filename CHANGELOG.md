@@ -2,6 +2,11 @@
 
 All notable changes to Kladde. Versions follow [Semantic Versioning](https://semver.org), commit messages
 [Conventional Commits](https://www.conventionalcommits.org).
+## [0.16.1](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.16.1) – 2026-12-15
+
+### 🐛 Bug fixes
+
+- **preview:** Use the width better and set lines closer ([c4c59fc](https://github.com/LukasDoubleU/Kladde/commit/c4c59fc69626d28c5d5bf79fce16ca79102889cf))
 ## [0.16.0](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.16.0) – 2026-12-15
 
 ### 🚀 Features
