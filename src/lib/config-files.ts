@@ -19,4 +19,6 @@ export async function readConfigObject(name: string): Promise<Json | null> {
 export async function writeConfigFile(name: string, text: string) {
   const path = await api.configFile(name, "{\n}\n");
   await api.writeFile(path, text, "UTF-8", false, "LF");
+  // The caller applies the file in this window; the other windows read it again.
+  void api.configChanged(name).catch((e) => console.error(e));
 }

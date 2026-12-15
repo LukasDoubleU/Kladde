@@ -1,7 +1,7 @@
 // CodeMirror configuration. Deliberately lean: no autocompletion, no linting, no
 // auto-closing brackets — a text editor, not an IDE.
 
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, history, historyField, historyKeymap, indentWithTab } from "@codemirror/commands";
 import {
   bracketMatching,
   foldGutter,
@@ -199,8 +199,22 @@ export function readOnlyViewExtensions(options: { wordWrap: boolean; tabSize: nu
   ];
 }
 
-export function createEditorState(doc: string, options: EditorOptions, extra: Extension): EditorState {
-  return EditorState.create({
+/** What `serializeEditorState` keeps besides the text and the selection. */
+const SERIALIZED_FIELDS = { history: historyField };
+
+/**
+ * A text tab's document, selection and undo history as plain JSON, for a tab that moves into another window
+ * (each window has its own page, so nothing else can be handed over).
+ */
+export function serializeEditorState(state: EditorState): unknown {
+  return state.toJSON(SERIALIZED_FIELDS);
+}
+
+/**
+ * `json` (from `serializeEditorState`) replaces `doc`: the state comes back with its selection and undo history.
+ */
+export function createEditorState(doc: string, options: EditorOptions, extra: Extension, json?: unknown): EditorState {
+  const config = {
     doc,
     extensions: [
       gutters.of(gutterExtension(options.lineNumbers)),
@@ -230,5 +244,6 @@ export function createEditorState(doc: string, options: EditorOptions, extra: Ex
       phrases,
       extra,
     ],
-  });
+  };
+  return json === undefined ? EditorState.create(config) : EditorState.fromJSON(json, config, SERIALIZED_FIELDS);
 }

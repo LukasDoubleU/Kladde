@@ -2,6 +2,7 @@
 //! unsaved content for hot exit, and the user's config files.
 
 use serde::Serialize;
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -108,13 +109,11 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
     }
 }
 
-pub fn load(app: &AppHandle) -> Result<Option<String>, String> {
-    read_optional(&data_dir(app)?.join("session.json"))
-}
-
-pub fn save(app: &AppHandle, json: &str) -> Result<(), String> {
+/// Writes the session file of a window (`windows::session_file` names it). The sessions are read once, at
+/// the start, for all windows together (`windows::read_startup`).
+pub fn save(app: &AppHandle, name: &str, json: &str) -> Result<(), String> {
     test_delay(SESSION_DELAY_ENV);
-    write_atomic(&data_dir(app)?.join("session.json"), json.as_bytes())
+    write_atomic(&data_dir(app)?.join(check_name(name)?), json.as_bytes())
 }
 
 fn version_path(dir: &Path, id: &str, n: u32) -> PathBuf {
@@ -191,13 +190,14 @@ fn read_backup(dir: &Path, id: &str) -> Result<Option<String>, String> {
     Ok(None)
 }
 
-/// Deletes all backups except those of the given tabs.
-pub fn backup_prune(app: &AppHandle, keep: &[String]) -> Result<(), String> {
-    for entry in fs::read_dir(backup_dir(app)?).map_err(|e| e.to_string())?.flatten() {
+/// Deletes all backups and large-file journals except those of the given tabs. `keep` must be what all
+/// windows together hold (`windows::backup_prune` sees to that): the folder is shared.
+pub fn prune(dir: &Path, keep: &HashSet<String>) -> Result<(), String> {
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        // "<id>.txt" and the versions "<id>.<n>.txt"
+        // "<id>.txt", the versions "<id>.<n>.txt", and a large tab's "<id>.large.json" and "<id>.<n>.add"
         let id = name.split('.').next().unwrap_or(&name);
-        if !keep.iter().any(|k| k == id) {
+        if !keep.contains(id) {
             let _ = fs::remove_file(entry.path());
         }
     }

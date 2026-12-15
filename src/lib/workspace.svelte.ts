@@ -9,7 +9,7 @@ import { EditorView, highlightActiveLine, type ViewUpdate } from "@codemirror/vi
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type Eol, type FileContent } from "./api";
+import { api, type DropHint, type DropTarget, type Eol, type FileContent, type MoveTarget, type OpenPath } from "./api";
 import {
   activeLine,
   createEditorState,
@@ -21,6 +21,7 @@ import {
   language,
   liveView,
   readOnly,
+  serializeEditorState,
   spellCheckExtension,
   spelling,
   wrap,
@@ -39,6 +40,7 @@ import { classifyHref, dirname, headingAnchors, resolvePath } from "./links";
 import { looksLikeMarkdown, SNIFF_CHARS } from "./markdown-detect";
 import { renderMarkdown, renderSvg, setLanguageLoadedHandler } from "./markdown";
 import { settings, updateSettingsFile } from "./settings.svelte";
+import { isMainWindow, MAIN_WINDOW, windowLabel } from "./windows";
 
 /**
  * What a tab shows. The kind is part of the session file (`session.json` stores it per tab, a public format):
@@ -189,6 +191,52 @@ interface SessionTab {
   scrollTop: number;
 }
 
+/** Where a large file view is scrolled and its caret, for a tab that moves into another window. */
+export interface LargeViewState {
+  topLine: number;
+  /** The line count known so far: the view starts with it, so the position is not cut back to the first line. */
+  total: number;
+  anchor: { line: number; col: number };
+  head: { line: number; col: number };
+}
+
+/**
+ * A tab on its way into another window (`moveTabs`): everything about it that is neither on disk nor in Rust.
+ * Each window is a page of its own, so this travels as JSON. The tab keeps its id, and with it its backup and
+ * a large tab's journal and open file (`largeId`), which belong to the process, not to a window.
+ */
+interface MovedTab {
+  tab: Tab;
+  grammarLanguage?: string;
+  /** A text tab: document, selection and undo history (`serializeEditorState`). */
+  editor?: unknown;
+  /** A text tab: the text as last loaded or saved, when the document differs from it. */
+  saved?: string;
+  scrollTop: number;
+  metaDirty: boolean;
+  gone?: boolean;
+  bytesConfirmed?: boolean;
+  diskSeen?: string;
+  diskIgnored?: string;
+  largeView?: LargeViewState;
+}
+
+interface Transfer {
+  version: 1;
+  /** The label of the window the tabs come from. */
+  from: string;
+  /** Show the first of the tabs (a tab the user moved), or leave the shown tab alone (a closed window's tabs). */
+  activate: boolean;
+  tabs: MovedTab[];
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Test hook: where a dragged tab counts as dropped (`api.dropTarget`; Rust honors it in an isolated profile only). */
+function dropHint(): DropHint | null {
+  return (window as unknown as { __kladdeDropHint?: DropHint }).__kladdeDropHint ?? null;
+}
+
 interface Session {
   version: 1;
   activeId: string | null;
@@ -314,7 +362,15 @@ class Workspace {
   /** Number of pages per document tab id, once the viewer knows it (for the status bar). */
   documentPages: Record<string, number> = $state({});
   /** Set by the large file view of the active tab. */
-  largeApi: { gotoLine(line: number): void; focusSearch(): void; focus(): void; run(command: string): void } | null = null;
+  largeApi: {
+    gotoLine(line: number): void;
+    focusSearch(): void;
+    focus(): void;
+    run(command: string): void;
+    viewState(): LargeViewState;
+  } | null = null;
+  /** Tabs that are being handed to another window (`moveTabs`): still here until that window has them, but not to be touched. */
+  movingIds: string[] = $state([]);
   onConfigSaved: (path: string) => void = () => {};
 
   private runtime = new Map<string, Runtime>();
@@ -341,6 +397,16 @@ class Workspace {
   /** Every tab `session.json` on disk lists: a crash right now restores these, and asks for a large tab's journal. */
   private sessionListed = new Set<string>();
   private restored = false;
+  /** The hand-overs of tabs under way, to and from this window. */
+  private moves = new Set<Promise<unknown>>();
+  /** This window is being closed or Kladde quits: no hand-over starts any more. */
+  private closing = false;
+  /** This window gave its tabs away and is about to go: nothing of it is written any more. */
+  private closed = false;
+  /** Where the large file view of a tab that came from another window starts (`takeLargeView`). */
+  private largeSeeds = new Map<string, LargeViewState>();
+  /** The open files as last told to Rust (`reportPaths`). */
+  private reportedPaths = "";
 
   constructor() {
     setLanguageLoadedHandler(() => this.renderPreview());
@@ -368,7 +434,8 @@ class Workspace {
     ];
   }
 
-  private newState(doc: string, readOnlyDoc = false): EditorState {
+  /** `json` (`serializeEditorState`, a tab from another window) replaces `doc` and brings selection and undo history. */
+  private newState(doc: string, readOnlyDoc = false, json?: unknown): EditorState {
     return createEditorState(
       doc,
       {
@@ -381,6 +448,7 @@ class Workspace {
         spellCheck: this.ui.spellCheck,
       },
       this.editorExtras(),
+      json,
     );
   }
 
@@ -864,6 +932,8 @@ class Workspace {
   // ---------------------------------------------------------------- tabs
 
   activate(id: string) {
+    // A tab on its way into another window is not shown (and so not edited) any more.
+    if (this.isMoving(id)) return;
     const prev = this.active;
     if (prev && prev.id !== id && prev.kind === "text" && this.view) {
       const rt = this.runtime.get(prev.id);
@@ -991,6 +1061,8 @@ class Workspace {
       this.activate(existing.id);
       return;
     }
+    // A file is open in one window only: the window that has it shows it and comes to the front.
+    if (await this.openElsewhere(path, asText, true)) return;
     try {
       const stat = await api.statFile(path);
       if (!stat.exists) throw new Error("The file does not exist.");
@@ -1245,12 +1317,18 @@ class Workspace {
     await this.openPaths(Array.isArray(picked) ? picked : [picked]);
   }
 
-  private removeTab(id: string) {
+  /**
+   * `moved`: the tab went to another window, which now owns its open large file. `keepWindow`: a window that is not
+   * the main one stays open with an empty tab instead of closing with its last tab.
+   */
+  private removeTab(id: string, options: { moved?: boolean; keepWindow?: boolean } = {}) {
     const index = this.tabs.findIndex((t) => t.id === id);
     if (index < 0) return;
     const [tab] = this.tabs.splice(index, 1);
-    if (tab.largeId !== null) void api.largeClose(tab.largeId);
+    if (tab.largeId !== null && !options.moved) void api.largeClose(tab.largeId);
     this.runtime.delete(id);
+    this.grammarLanguages.delete(id);
+    this.largeSeeds.delete(id);
     this.compareData.delete(id);
     this.compareHandles.delete(id);
     delete this.compareChanges[id];
@@ -1261,7 +1339,11 @@ class Workspace {
       const next = this.tabs[index] ?? this.tabs[index - 1];
       if (next) this.activate(next.id);
     }
-    if (this.tabs.length === 0) this.newUntitled();
+    if (this.tabs.length === 0) {
+      // The main window always has a tab. Any other window closes with its last one (`moveTabs` does that itself).
+      if (isMainWindow || options.keepWindow) this.newUntitled();
+      else if (!options.moved) void this.closeWindow();
+    }
     this.scheduleSession();
   }
 
@@ -1269,6 +1351,7 @@ class Workspace {
   async close(id: string): Promise<boolean> {
     const tab = this.tabs.find((t) => t.id === id);
     if (!tab) return true;
+    if (this.isMoving(id)) return false;
     if (tab.kind === "large" && tab.journal) {
       this.activate(id);
       const choice = await this.ask(`Discard the unsaved changes to ${tab.title} from the last session?`, [
@@ -1358,6 +1441,7 @@ class Workspace {
     const title = tab.title;
     // The same file can be open twice (a document and its text): all of them go.
     const same = this.tabs.filter((t) => t.path && samePath(t.path, path));
+    if (same.some((t) => this.isMoving(t.id))) return;
     const unsaved = same.find((t) => t.dirty || t.journal);
     this.recycling = true;
     try {
@@ -1383,7 +1467,8 @@ class Workspace {
       // Not "Reopen closed tab": the file is not at its path any more.
       const at = this.tabs.indexOf(tab);
       const index = at < 0 ? this.tabs.length : this.tabs.filter((t, i) => i < at && !same.includes(t)).length;
-      for (const t of same) this.removeTab(t.id);
+      // The window stays, also when this was its last tab: the notice with Restore is in it.
+      for (const t of same) this.removeTab(t.id, { keepWindow: true });
       // Not the throttle: the session must not name the file (and an edited tab's backup) when Kladde ends now.
       void this.saveSession();
       this.showNotice(
@@ -1426,7 +1511,7 @@ class Workspace {
 
   /** Turns the title of a tab into a text field (`TabBar`): Enter renames (`commitRename`), Esc or leaving cancels. */
   startRename(tab: Tab | undefined = this.active) {
-    if (!tab || !this.canRename(tab) || this.renameBusy.has(tab.id)) return;
+    if (!tab || !this.canRename(tab) || this.renameBusy.has(tab.id) || this.isMoving(tab.id)) return;
     if (tab.id !== this.activeId) this.activate(tab.id);
     this.renamingId = tab.id;
   }
@@ -1470,6 +1555,12 @@ class Workspace {
     const same = this.tabs.filter((t) => t.path && samePath(t.path, old));
     if (same.some((t) => this.savingTabs.has(t.id))) {
       this.showNotice("info", `${tab.title} is being saved. Rename it when that is done.`);
+      return;
+    }
+    if (same.some((t) => this.isMoving(t.id))) return;
+    // Rust refuses a name that is taken on disk. A tab of another window can hold a file that is gone, though.
+    if (await this.openElsewhere(old.slice(0, old.length - basename(old).length) + name, true, false)) {
+      this.showNotice("error", `Could not rename ${tab.title}: ${name} is open in another window. Nothing was changed.`);
       return;
     }
     let release = () => {};
@@ -1525,6 +1616,7 @@ class Workspace {
    * that is gone from the disk: saving writes it again.
    */
   async save(tab: Tab | undefined = this.active): Promise<boolean> {
+    if (tab && this.isMoving(tab.id)) return false;
     if (tab?.kind === "large") return this.saveLarge(tab);
     if (!tab || tab.kind !== "text") return false;
     if (!tab.path) return this.saveAs(tab);
@@ -1670,12 +1762,18 @@ class Workspace {
   }
 
   async saveAs(tab: Tab | undefined = this.active): Promise<boolean> {
-    if (!tab || (tab.kind !== "text" && tab.kind !== "large")) return false;
+    if (!tab || (tab.kind !== "text" && tab.kind !== "large") || this.isMoving(tab.id)) return false;
     // A text tab is written from its decoded text, even when unchanged: ask before the file dialog.
     if (tab.kind === "text" && !(await this.confirmNonTextWrite(tab))) return false;
     const defaultPath = tab.path ?? saveAsName(tab.title, tab.language);
     const path = await saveDialog({ defaultPath });
     if (!path) return false;
+    // Two windows must never write the same file: a tab of this window that has the path is replaced below, one of
+    // another window is not ours to close.
+    if (!(tab.path && samePath(tab.path, path)) && (await this.openElsewhere(path, true, false))) {
+      this.showNotice("error", `${basename(path)} is open in another window. Close it there first, or save under another name.`);
+      return false;
+    }
     const other = this.tabs.find((t) => t.id !== tab.id && t.path && samePath(t.path, path));
     if (tab.kind === "large") {
       if (tab.path && samePath(tab.path, path)) return this.saveLarge(tab);
@@ -1691,7 +1789,7 @@ class Workspace {
   }
 
   async saveAll() {
-    for (const tab of this.tabs.filter((t) => (t.kind === "text" || t.kind === "large") && t.dirty && !t.journal)) {
+    for (const tab of this.tabs.filter((t) => (t.kind === "text" || t.kind === "large") && t.dirty && !t.journal && !this.isMoving(t.id))) {
       if (!tab.path) this.activate(tab.id);
       if (!(await this.save(tab))) return;
     }
@@ -1839,7 +1937,8 @@ class Workspace {
   }
 
   private async checkExternalChangesNow(only?: Tab) {
-    const tabs = (only ? [only] : this.tabs).filter((t) => t.path);
+    // A tab on its way into another window is that window's to check.
+    const tabs = (only ? [only] : this.tabs).filter((t) => t.path && !this.isMoving(t.id));
     if (!tabs.length) return;
     const paths = tabs.map((t) => t.path!);
     const stats = await api.statFiles(paths);
@@ -2036,6 +2135,24 @@ class Workspace {
     if (name === "wordWrap") this.toggleWrap();
     else if (name === "spellCheck") this.toggleSpellCheck();
     else void this.toggleGrammarCheck();
+  }
+
+  /**
+   * The settings page of another window changed wordWrap, spellCheck or grammarCheck: this window follows like that
+   * one did, but without a word. Grammar checking is only turned on where that needs no question (a download, the
+   * consent for the public server): those are asked in the window the user is in.
+   */
+  followFromOtherWindow(name: string, value: boolean) {
+    if (name !== "wordWrap" && name !== "spellCheck" && name !== "grammarCheck") return;
+    if (this.ui[name] === value) return;
+    if (name === "grammarCheck" && value) {
+      const server = settings.languageToolServer.trim();
+      const ready = server ? !isPublicServer(server) || localStorage.getItem(PUBLIC_SERVER_CONSENT) === "1" : localLt.installed;
+      if (!ready) return;
+    }
+    this.ui[name] = value;
+    this.applyViewOptions();
+    this.scheduleSession();
   }
 
   /** Pretty-prints (or minifies) the JSON in the active tab. */
@@ -2373,7 +2490,10 @@ class Workspace {
    * written each time, so large documents wait longer (at most 3 s).
    */
   scheduleSession() {
-    if (!this.restored || this.sessionTimer) return;
+    if (!this.restored || this.closed) return;
+    // Nearly everything that changes which files are open ends up here.
+    this.reportPaths();
+    if (this.sessionTimer) return;
     const size = this.view?.state.doc.length ?? 0;
     const delay = Math.min(3000, 300 + size / 500);
     this.sessionTimer = window.setTimeout(() => void this.saveSession(), delay);
@@ -2381,10 +2501,65 @@ class Workspace {
 
   /** Persists open tabs and backs up unsaved text, so closing never loses anything. */
   saveSession(): Promise<void> {
+    return this.saveSessionChecked().then(() => {});
+  }
+
+  /** `saveSession` that tells whether the session reached the disk (a window that takes over tabs must know). */
+  private saveSessionChecked(): Promise<boolean> {
     clearTimeout(this.sessionTimer);
     this.sessionTimer = 0;
-    this.sessionChain = this.sessionChain.then(() => this.writeSession()).catch((e) => console.error(e));
-    return this.sessionChain;
+    // A window that is closing has given its tabs away: its session file is gone and must stay gone.
+    if (this.closed) return Promise.resolve(false);
+    const run = this.sessionChain
+      .then(() => this.writeSession())
+      .then(
+        () => true,
+        (e) => {
+          console.error(e);
+          return false;
+        },
+      );
+    this.sessionChain = run.then(() => {});
+    return run;
+  }
+
+  /** Whether a tab has unsaved content that hot exit keeps as a backup (a large tab: as a journal). */
+  private needsBackup(tab: Tab, state: EditorState | null | undefined): boolean {
+    // Large tabs back up a journal of their edits (large.rs); one that is still being restored or
+    // waits for a decision is kept as it is.
+    if (tab.kind === "large") return tab.dirty || tab.journal !== null;
+    return tab.kind === "text" && !!state && (tab.dirty || (!tab.path && state.doc.length > 0));
+  }
+
+  /**
+   * Tells Rust which files this window has open (only when that changed), so another window that is asked to open
+   * one of them brings this window to the front instead: a file is open in one window only.
+   */
+  private reportPaths() {
+    const open: OpenPath[] = this.tabs.flatMap((t) => (t.path ? [{ path: t.path, text: t.kind === "text" || t.kind === "large" }] : []));
+    const key = JSON.stringify(open);
+    if (key === this.reportedPaths) return;
+    this.reportedPaths = key;
+    void api.windowPaths(open).catch((e) => console.error(e));
+  }
+
+  /** Whether another window has the file open (`textOnly`: in a tab that can write it); `focus` shows it there. */
+  private async openElsewhere(path: string, textOnly: boolean, focus: boolean): Promise<boolean> {
+    try {
+      return await api.pathElsewhere(path, textOnly, focus);
+    } catch (e) {
+      console.error(e);
+      return false;
+    }
+  }
+
+  /** Another window was asked to open a file that is open here: show it (`api.takeActivation`). */
+  async showRequestedPath() {
+    if (!this.restored) return;
+    const asked = await api.takeActivation();
+    if (!asked) return;
+    const tab = this.tabs.find((t) => t.path && samePath(t.path, asked.path) && (!asked.textOnly || t.kind === "text" || t.kind === "large"));
+    if (tab) this.activate(tab.id);
   }
 
   /**
@@ -2410,14 +2585,17 @@ class Workspace {
       const rt = this.runtime.get(tab.id);
       const state = rt?.state;
       const version = rt?.version ?? 0;
-      // Large tabs back up a journal of their edits (large.rs); one that is still being restored or
-      // waits for a decision is kept as it is.
-      const journal = tab.kind === "large" && (tab.dirty || tab.journal !== null);
-      const needsBackup = journal || (tab.kind === "text" && !!state && (tab.dirty || (!tab.path && state.doc.length > 0)));
+      const needsBackup = this.needsBackup(tab, state);
+      const journal = tab.kind === "large" && needsBackup;
       const write = needsBackup && !!rt && rt.backedUp !== version && (!journal || (tab.largeId !== null && !tab.journal));
       return { tab, rt, state, version, journal, needsBackup, write, cursor: state?.selection.main.head ?? 0, scrollTop: rt?.scrollTop ?? 0 };
     });
     const keep = snapshot.filter((s) => s.needsBackup && s.rt).map((s) => s.tab.id);
+    // The backup folder is shared by all windows, and each of them prunes it. So before anything is written,
+    // Rust learns which backups this window needs from now on: a pruning that another window starts in the
+    // middle of this save can then never delete a backup that was just written here (windows.rs).
+    this.reportPaths();
+    await api.backupKeep(keep);
     const describe = (hasBackup: (s: (typeof snapshot)[number]) => boolean) => {
       const tabs: SessionTab[] = [];
       for (const s of snapshot) {
@@ -2553,8 +2731,9 @@ class Workspace {
       this.backupListed = new Set(session.tabs.filter((t) => t.hasBackup).map((t) => t.id));
       // A Kladde killed inside a save of one of these files may have left it under another name: put it back
       // together first, so that the tabs below find their files.
+      // Rust does it once for the files of all windows' sessions; every window waits for it here.
       try {
-        await api.finishInterruptedSaves(session.tabs.flatMap((t) => (t.path ? [t.path] : [])));
+        await api.finishInterruptedSaves();
       } catch (e) {
         console.error("Could not finish interrupted saves", e);
       }
@@ -2568,8 +2747,328 @@ class Workspace {
       const active = this.tabs.find((t) => t.id === session.activeId) ?? this.tabs[this.tabs.length - 1];
       if (active) this.activate(active.id);
     }
-    if (this.tabs.length === 0) this.newUntitled();
+    // Tabs handed over before this window was up: a new window starts with the tab that was moved into it.
+    try {
+      await this.takeOffers();
+    } catch (e) {
+      console.error("Could not take the tabs of another window", e);
+    }
+    const empty = this.tabs.length === 0;
+    if (empty) this.newUntitled();
     this.restored = true;
+    this.reportPaths();
+    // From now on Rust knows which backups this window needs: until every window has said so, none is pruned.
+    const keep = this.tabs.filter((t) => this.runtime.has(t.id) && this.needsBackup(t, this.runtime.get(t.id)?.state)).map((t) => t.id);
+    void api.backupKeep(keep).catch((e) => console.error(e));
+    // A window other than the main one whose tabs are all gone (files deleted, nothing unsaved) has nothing to show.
+    if (empty && !isMainWindow) void this.closeWindow();
+  }
+
+  // ---------------------------------------------------------------- windows
+
+  isMoving(id: string): boolean {
+    return this.movingIds.includes(id);
+  }
+
+  /** A text tab without a file, text or changes: what a window shows when it has nothing else. */
+  private untouched(tab: Tab): boolean {
+    return tab.kind === "text" && !tab.path && !tab.dirty && this.textOf(tab) === "";
+  }
+
+  /** Text, large, image and document tabs can change windows. The settings page and compare views cannot. */
+  canMove(tab: Tab | undefined = this.active): boolean {
+    return !!tab && (tab.kind === "text" || tab.kind === "large" || tab.kind === "image" || tab.kind === "document") && !this.isMoving(tab.id);
+  }
+
+  /** "Move to new window" is not for the only tab of a window: that would trade one window for another. */
+  canMoveToNewWindow(tab: Tab | undefined = this.active): boolean {
+    return this.canMove(tab) && this.tabs.length > 1;
+  }
+
+  /** The command and the tab menu entry: the tab gets a window of its own, next to this one. */
+  moveToNewWindow(tab: Tab | undefined = this.active): Promise<boolean> {
+    if (!tab || !this.canMoveToNewWindow(tab)) return Promise.resolve(false);
+    return this.moveTabs([tab], { kind: "newOffset" }, true);
+  }
+
+  /**
+   * A tab was dragged out of the tab bar and let go. Over another window of Kladde it moves there; anywhere else it
+   * gets a new window at that place, unless it is the only tab of its window. Rust says where the pointer is.
+   */
+  async dropTab(tab: Tab) {
+    if (!this.canMove(tab)) return;
+    let target: DropTarget;
+    try {
+      target = await api.dropTarget(dropHint());
+    } catch (e) {
+      this.showNotice("error", `Could not move ${tab.title}: ${e instanceof Error ? e.message : e}`);
+      return;
+    }
+    if (target.kind === "window") await this.moveTabs([tab], target, true);
+    else if (this.canMoveToNewWindow(tab)) await this.moveTabs([tab], { kind: "newAt", x: target.x, y: target.y }, true);
+  }
+
+  /** Where the large file view of a tab that came from another window starts; asked once, when the view mounts. */
+  takeLargeView(id: string): LargeViewState | undefined {
+    const seed = this.largeSeeds.get(id);
+    this.largeSeeds.delete(id);
+    return seed;
+  }
+
+  private track<T>(run: Promise<T>): Promise<T> {
+    this.moves.add(run);
+    const done = () => this.moves.delete(run);
+    run.then(done, done);
+    return run;
+  }
+
+  /** Waits for the hand-overs under way, in either direction. */
+  private async movesSettled() {
+    while (this.moves.size) await Promise.allSettled([...this.moves]);
+  }
+
+  /**
+   * Hands tabs to another window (see docs/architecture.md, "Moving a tab"). Resolves to true when they are there.
+   *
+   * No unsaved text may be lost, whenever the process is killed. So the order is: this window writes its session
+   * and backups; the other window adds the tabs and writes its session (it names them, then rewrites their
+   * backups); only after its answer are they removed here and this session written again. A kill in between leaves
+   * the tabs in this window's session, or in both: the next start keeps one of them (Rust, `plan_startup`). The
+   * backups and a large tab's journal are files named by the tab id in the one backup folder, and the open large
+   * file belongs to the process, so nothing of that is copied or closed.
+   */
+  moveTabs(tabs: Tab[], target: MoveTarget, activate: boolean): Promise<boolean> {
+    tabs = tabs.filter((t) => this.tabs.includes(t) && this.canMove(t));
+    if (!tabs.length || this.closing || this.closed || !this.restored) return Promise.resolve(false);
+    return this.track(this.moveTabsNow(tabs, target, activate));
+  }
+
+  private async moveTabsNow(tabs: Tab[], target: MoveTarget, activate: boolean): Promise<boolean> {
+    const ids = tabs.map((t) => t.id);
+    const shown = this.activeId !== null && ids.includes(this.activeId) ? this.activeId : null;
+    // Before the view of a large tab goes away with the tab switch below.
+    const largeView = shown !== null && this.active?.kind === "large" ? this.largeApi?.viewState() : undefined;
+    if (this.renamingId !== null && ids.includes(this.renamingId)) this.renamingId = null;
+    // The tabs stay in this window (and its session) until the other one has them, but must not change any more:
+    // what was typed after they were packed would be lost. So another tab is shown meanwhile.
+    let standIn: string | null = null;
+    let placeholder: string | null = null;
+    if (shown !== null) {
+      const index = this.tabs.findIndex((t) => t.id === shown);
+      const next = [...this.tabs.slice(index + 1), ...this.tabs.slice(0, index).reverse()].find((t) => !ids.includes(t.id) && !this.isMoving(t.id));
+      if (next) this.activate(next.id);
+      else {
+        this.newUntitled();
+        placeholder = this.activeId;
+      }
+      standIn = this.activeId;
+    }
+    this.movingIds = [...this.movingIds, ...ids];
+    const stay = (why: string) => {
+      this.movingIds = this.movingIds.filter((id) => !ids.includes(id));
+      // Back to the tab, unless the user went on to another one meanwhile.
+      if (shown !== null && this.activeId === standIn && this.tabs.some((t) => t.id === shown)) this.activate(shown);
+      const spare = this.tabs.find((t) => t.id === placeholder);
+      if (spare && this.untouched(spare) && this.tabs.length > 1) this.removeTab(spare.id);
+      this.showNotice("error", `Could not move ${tabs.length === 1 ? tabs[0].title : `${tabs.length} tabs`} to the other window: ${why} Nothing was changed.`);
+      return false;
+    };
+    try {
+      // A journal that is still being applied is this window's until that is done.
+      const patience = Date.now() + 30_000;
+      while (tabs.some((t) => t.journal === "restoring")) {
+        if (Date.now() > patience) return stay("unsaved changes of the last session are still being restored.");
+        await sleep(50);
+      }
+      // Everything unsaved is on disk under the tabs' ids before another window is told about them.
+      if (!(await this.saveSessionChecked())) return stay("the session could not be saved.");
+      const gone = tabs.find((t) => !this.tabs.includes(t));
+      if (gone) return stay(`${gone.title} was closed.`);
+      const transfer: Transfer = {
+        version: 1,
+        from: windowLabel,
+        activate,
+        tabs: tabs.map((t) => this.packTab(t, t.id === shown ? largeView : undefined)),
+      };
+      if (!(await api.tabMove(target, JSON.stringify(transfer), activate))) return stay("the other window did not take it.");
+    } catch (e) {
+      return stay(e instanceof Error ? e.message : String(e));
+    }
+    // The other window has the tabs in its session: they leave this one, with their files as they are.
+    this.movingIds = this.movingIds.filter((id) => !ids.includes(id));
+    for (const id of ids) this.removeTab(id, { moved: true });
+    const spare = this.tabs.find((t) => t.id === placeholder);
+    if (!isMainWindow && (this.tabs.length === 0 || (this.tabs.length === 1 && spare && this.untouched(spare)))) {
+      // The last tab of a window that is not the main one went away: so does the window.
+      await this.closeWindow();
+      return true;
+    }
+    await this.saveSession();
+    return true;
+  }
+
+  private packTab(tab: Tab, largeView?: LargeViewState): MovedTab {
+    const rt = this.runtime.get(tab.id);
+    const state = tab.kind === "text" ? rt?.state : null;
+    if (tab.kind === "text" && !state) throw new Error(`${tab.title} has no text.`);
+    return {
+      tab: $state.snapshot(tab),
+      grammarLanguage: this.grammarLanguages.get(tab.id),
+      editor: state ? serializeEditorState(state) : undefined,
+      saved: state && rt && !this.isSaved(rt, state.doc) ? rt.saved.toString() : undefined,
+      scrollTop: rt?.scrollTop ?? 0,
+      metaDirty: rt?.metaDirty ?? false,
+      gone: rt?.gone,
+      bytesConfirmed: rt?.bytesConfirmed,
+      diskSeen: rt?.diskSeen,
+      diskIgnored: rt?.diskIgnored,
+      largeView,
+    };
+  }
+
+  /** The editor state of a text tab that came from another window. */
+  private unpackState(moved: MovedTab): EditorState {
+    const readOnlyDoc = this.isReadOnly(moved.tab);
+    try {
+      return this.newState("", readOnlyDoc, moved.editor);
+    } catch (e) {
+      // The undo history did not survive the trip. The text and the cursor matter more: they come without it.
+      console.error("Could not restore the undo history of a moved tab", e);
+      const json = moved.editor as { doc?: unknown; selection?: { main?: number; ranges?: { head?: number }[] } };
+      if (typeof json?.doc !== "string") throw e;
+      const state = this.newState(json.doc, readOnlyDoc);
+      const head = json.selection?.ranges?.[json.selection.main ?? 0]?.head;
+      return typeof head === "number" ? state.update({ selection: EditorSelection.cursor(Math.min(head, state.doc.length)) }).state : state;
+    }
+  }
+
+  /** Adds tabs that another window hands over, at the end of the tab bar. Returns the ids of those added. */
+  private adoptTabs(transfer: Transfer): string[] {
+    const before = this.active;
+    // Like opening a file: an untouched empty tab makes way.
+    const replace = before && this.untouched(before) ? before.id : null;
+    const adopted: string[] = [];
+    for (const moved of transfer.tabs) {
+      // The same tab twice would be two writers of one backup: what is here stays.
+      if (this.tabs.some((t) => t.id === moved.tab.id)) continue;
+      const rt: Runtime = {
+        state: null,
+        saved: Text.empty,
+        metaDirty: moved.metaDirty,
+        gone: moved.gone,
+        scrollTop: moved.scrollTop,
+        version: 0,
+        // This window writes the backup (a large tab: the journal) itself, with the session that names it.
+        backedUp: -1,
+        bytesConfirmed: moved.bytesConfirmed,
+        diskSeen: moved.diskSeen,
+        diskIgnored: moved.diskIgnored,
+      };
+      if (moved.tab.kind === "text") {
+        rt.state = this.unpackState(moved);
+        rt.saved = moved.saved === undefined ? rt.state.doc : Text.of(moved.saved.split("\n"));
+      }
+      if (moved.grammarLanguage) this.grammarLanguages.set(moved.tab.id, moved.grammarLanguage);
+      if (moved.largeView) this.largeSeeds.set(moved.tab.id, moved.largeView);
+      this.runtime.set(moved.tab.id, rt);
+      this.tabs.push(moved.tab);
+      const tab = this.tabs[this.tabs.length - 1];
+      if (tab.kind === "text") void this.loadLanguage(tab);
+      adopted.push(tab.id);
+    }
+    if (adopted.length && (transfer.activate || replace !== null)) this.activate(adopted[0]);
+    if (adopted.length && replace !== null) this.removeTab(replace);
+    return adopted;
+  }
+
+  /** The hand-overs that were waiting when this window came up. */
+  private async takeOffers() {
+    for (const id of await api.tabsOffered()) await this.takeOffer(id);
+  }
+
+  /** What other windows asked of this one before its page listened to them: tabs handed over, a file to show. */
+  async catchUp() {
+    try {
+      await this.takeOffers();
+      await this.showRequestedPath();
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  /** Another window hands tabs to this one (the "tab-incoming" event, or `takeOffers` at the start). */
+  takeOffer(id: number): Promise<void> {
+    return this.track(this.takeOfferNow(id));
+  }
+
+  private async takeOfferNow(id: number) {
+    if (this.closing || this.closed) {
+      // Refused: the other window keeps its tabs.
+      await api.tabDone(id, false).catch((e) => console.error(e));
+      return;
+    }
+    let ok = false;
+    let adopted: string[] = [];
+    try {
+      const payload = await api.tabTake(id);
+      // The other window gave up waiting and keeps its tabs.
+      if (payload === null) return;
+      adopted = this.adoptTabs(JSON.parse(payload) as Transfer);
+      // Only tabs that are in this window's session on disk may be dropped by the window they come from.
+      ok = await this.saveSessionChecked();
+    } catch (e) {
+      console.error("Could not take tabs from another window", e);
+    }
+    if (!ok) for (const tabId of adopted) this.removeTab(tabId, { moved: true, keepWindow: true });
+    try {
+      await api.tabDone(id, ok);
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  /** Closes this window (never the main one) for good; Rust removes its session file. */
+  private async closeWindow() {
+    if (isMainWindow || this.closed) return;
+    // No session write of this window may follow: it would bring the file back, with tabs that live elsewhere now.
+    this.closed = true;
+    clearTimeout(this.sessionTimer);
+    await this.sessionChain;
+    try {
+      await api.windowClose();
+    } catch (e) {
+      this.closed = false;
+      this.closing = false;
+      this.showNotice("error", `Could not close the window: ${e instanceof Error ? e.message : e}`);
+    }
+  }
+
+  /**
+   * The user closes this window (not the main one): its tabs go back to the main window, at the end of its tab bar,
+   * with their unsaved text. Nothing is asked and nothing is closed. Only then does the window go away; if the main
+   * window does not take the tabs, this one stays as it is.
+   */
+  async closeToMain() {
+    if (isMainWindow || this.closing || this.closed) return;
+    this.closing = true;
+    await this.movesSettled();
+    // An untouched empty tab, the settings page and compare views are nothing to keep.
+    const tabs = this.tabs.filter((t) => this.canMove(t) && !this.untouched(t));
+    if (tabs.length && !(await this.track(this.moveTabsNow(tabs, { kind: "window", label: MAIN_WINDOW }, false)))) {
+      this.closing = false;
+      return;
+    }
+    await this.closeWindow();
+  }
+
+  /**
+   * Kladde is closing (`quit`), or installs an update: everything this window has is written now. On `quit` no
+   * tab changes windows any more.
+   */
+  async flush(quit: boolean) {
+    if (quit) this.closing = true;
+    await this.movesSettled();
+    await this.saveSession();
   }
 
   private async restoreTab(saved: SessionTab) {

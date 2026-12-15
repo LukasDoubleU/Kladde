@@ -9,7 +9,15 @@
   let menu: { x: number; y: number; items: MenuItem[] } | null = $state(null);
 
   // Reordering by dragging. Tauri's file drop handling disables HTML5 drag and drop.
-  let drag: { id: string; startX: number; moved: boolean } | null = null;
+  let drag: { id: string; startX: number; moved: boolean; el: Element; pointerId: number } | null = null;
+
+  /**
+   * A tab dragged out of the tab bar is about to leave the window: let go there, it moves into the window of Kladde
+   * under the pointer, or into a new one (`workspace.dropTab`). Back over the tab bar it is reordered again.
+   */
+  let detach: { id: string; title: string; x: number; y: number } | null = $state(null);
+  /** How far above or below the tab bar the pointer has to be: a hand that wanders while reordering stays inside. */
+  const DETACH_MARGIN = 28;
 
   function onPointerDown(e: PointerEvent, tab: Tab) {
     if (e.button === 1) {
@@ -19,12 +27,35 @@
     }
     if (e.button !== 0) return;
     workspace.activate(tab.id);
-    drag = { id: tab.id, startX: e.clientX, moved: false };
+    drag = { id: tab.id, startX: e.clientX, moved: false, el: e.currentTarget as Element, pointerId: e.pointerId };
     capturePointer(e);
+    // The drag is followed on the window: the capture brings the moves outside the tab (and outside the window)
+    // here, and a capture that is lost on the way does not leave the drag hanging.
+    for (const [type, handler] of DRAG_EVENTS) window.addEventListener(type, handler, true);
+  }
+
+  /** Outside the window, or clearly above or below the tab bar. The pointer is captured, so moves keep coming. */
+  function leftTabBar(e: PointerEvent): boolean {
+    const bar = strip.getBoundingClientRect();
+    return (
+      e.clientX < 0 ||
+      e.clientY < 0 ||
+      e.clientX > window.innerWidth ||
+      e.clientY > window.innerHeight ||
+      e.clientY < bar.top - DETACH_MARGIN ||
+      e.clientY > bar.bottom + DETACH_MARGIN
+    );
   }
 
   function onPointerMove(e: PointerEvent) {
-    if (!drag) return;
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const tab = workspace.tabs.find((t) => t.id === drag!.id);
+    if (tab && workspace.canMove(tab) && leftTabBar(e)) {
+      drag.moved = true;
+      detach = { id: tab.id, title: tab.title, x: e.clientX, y: e.clientY };
+      return;
+    }
+    detach = null;
     if (!drag.moved && Math.abs(e.clientX - drag.startX) < 6) return;
     drag.moved = true;
     const elements = [...strip.querySelectorAll<HTMLElement>("[data-tab]")];
@@ -36,9 +67,43 @@
     if (to >= 0 && to !== from) workspace.moveTab(from, to);
   }
 
-  function onPointerUp() {
+  function endDrag() {
+    for (const [type, handler] of DRAG_EVENTS) window.removeEventListener(type, handler, true);
     drag = null;
+    detach = null;
   }
+
+  function onPointerEnd(e: PointerEvent) {
+    if (drag && e.pointerId === drag.pointerId) endDrag();
+  }
+
+  function onPointerUp(e: PointerEvent) {
+    if (!drag || e.pointerId !== drag.pointerId) return;
+    const dropped = detach;
+    endDrag();
+    const tab = dropped && workspace.tabs.find((t) => t.id === dropped.id);
+    if (tab) void workspace.dropTab(tab);
+  }
+
+  function onDragKey(e: KeyboardEvent) {
+    if (e.key !== "Escape" || !drag) return;
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      drag.el.releasePointerCapture(drag.pointerId);
+    } catch {
+      /* the pointer is gone already */
+    }
+    endDrag();
+  }
+
+  // Esc ends the drag where it is: before any other handler, the key is nobody else's meanwhile.
+  const DRAG_EVENTS = [
+    ["pointermove", onPointerMove],
+    ["pointerup", onPointerUp],
+    ["pointercancel", onPointerEnd],
+    ["keydown", onDragKey],
+  ] as [string, EventListener][];
 
   function onWheel(e: WheelEvent) {
     if (e.deltaY && !e.deltaX) {
@@ -82,6 +147,8 @@
           disabled: index === workspace.tabs.length - 1,
         },
         { separator: true },
+        { label: "Move to new window", run: () => workspace.moveToNewWindow(tab), disabled: !workspace.canMoveToNewWindow(tab) },
+        { separator: true },
         { label: "Copy full path", run: () => writeText(tab.path!), disabled: !tab.path },
         { label: "Copy file name", run: () => writeText(tab.title) },
         { label: "Rename…", run: () => workspace.startRename(tab), disabled: !workspace.canRename(tab) },
@@ -115,14 +182,13 @@
         class:active={tab.id === workspace.activeId}
         class:dirty={tab.dirty}
         class:renaming={workspace.renamingId === tab.id}
+        class:leaving={detach?.id === tab.id || workspace.isMoving(tab.id)}
         data-tab={tab.id}
         title={tab.path ?? tab.title}
         role="tab"
         tabindex="-1"
         aria-selected={tab.id === workspace.activeId}
         onpointerdown={(e) => onPointerDown(e, tab)}
-        onpointermove={onPointerMove}
-        onpointerup={onPointerUp}
         oncontextmenu={(e) => openMenu(e, tab)}
       >
         {#if tab.kind === "large"}<span class="badge" title="Large file: only the visible part is loaded">L</span>{/if}
@@ -158,6 +224,11 @@
   </div>
   <button class="new" title="New tab (Ctrl+N)" onclick={() => workspace.newUntitled()}>+</button>
 </div>
+
+{#if detach}
+  <!-- Follows the pointer while it is over the window; outside, the dimmed tab says that the drag goes on. -->
+  <div class="detached" style:left="{detach.x + 12}px" style:top="{detach.y + 14}px">{detach.title}</div>
+{/if}
 
 {#if menu}
   <ContextMenu x={menu.x} y={menu.y} items={menu.items} onclose={() => (menu = null)} />
@@ -210,6 +281,25 @@
     top: 0;
     height: 2px;
     background: var(--accent);
+  }
+  /* Dragged out of the tab bar, or on its way into another window. */
+  .tab.leaving {
+    opacity: 0.45;
+  }
+  .detached {
+    position: fixed;
+    z-index: 60;
+    max-width: 240px;
+    padding: 4px 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--fg);
+    background: var(--bg);
+    border: 1px solid var(--accent);
+    border-radius: 4px;
+    box-shadow: 0 4px 16px rgb(0 0 0 / 0.25);
+    pointer-events: none;
   }
   .title {
     overflow: hidden;

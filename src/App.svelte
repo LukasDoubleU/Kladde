@@ -1,7 +1,6 @@
 <script lang="ts">
   import { capturePointer } from "./lib/pointer";
   import { openSearchPanel } from "@codemirror/search";
-  import { listen } from "@tauri-apps/api/event";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { revealItemInDir } from "@tauri-apps/plugin-opener";
@@ -45,6 +44,7 @@
   import { changeKeybinding, chooseKeymap, keyCapture } from "./lib/shortcut-editor.svelte";
   import { applyTheme, isLight, resolveFlavor, setUserTheme, THEME_FILE, userThemeTemplate } from "./lib/theme";
   import { updates } from "./lib/updates.svelte";
+  import { isMainWindow, thisWindow } from "./lib/windows";
   import { basename, ENCODINGS, workspace, type Tab } from "./lib/workspace.svelte";
 
   const appWindow = getCurrentWindow();
@@ -160,6 +160,13 @@
       keys: ["Ctrl+Shift+Delete"],
       run: () => workspace.recycleTab(),
       enabled: () => workspace.canRecycle(),
+    },
+    // A window of its own for the tab; dragging a tab out of the tab bar does the same. No default key.
+    {
+      id: "tab.moveToNewWindow",
+      label: "Move tab to new window",
+      run: () => workspace.moveToNewWindow(),
+      enabled: () => workspace.canMoveToNewWindow(),
     },
     { id: "tab.next", label: "Next tab", keys: ["Ctrl+Tab", "Ctrl+PageDown"], run: () => workspace.cycle(1) },
     { id: "tab.previous", label: "Previous tab", keys: ["Ctrl+Shift+Tab", "Ctrl+PageUp"], run: () => workspace.cycle(-1) },
@@ -290,7 +297,8 @@
       label: "Remove Kladde from Windows file associations",
       run: () => integration.remove(),
     },
-    { id: "update.check", label: "Check for updates", run: () => updates.check(true) },
+    // The update banner is the main window's: another window sends the command there.
+    { id: "update.check", label: "Check for updates", run: () => (isMainWindow ? updates.check(true) : api.runInMain("update.check")) },
     { id: "settings.show", label: "Settings", keys: ["Ctrl+Alt+S"], run: () => workspace.showSettings() },
     {
       id: "settings.open",
@@ -378,7 +386,41 @@
     } else if (name === KEYBINDINGS_FILE) {
       const error = await loadKeybindings();
       workspace.showNotice(error ? "error" : "info", error ?? "Keyboard shortcuts applied.");
+    } else return;
+    void api.configChanged(name).catch((e) => console.error(e));
+  }
+
+  /** Another window changed a config file: it applies here too, without a word. */
+  async function configChangedElsewhere(change: { name: string; follow: { name: string; value: boolean } | null }) {
+    if (change.name === SETTINGS_FILE) await loadSettings();
+    else if (change.name === THEME_FILE) await loadUserTheme();
+    else if (change.name === KEYBINDINGS_FILE) await loadKeybindings();
+    if (change.follow) workspace.followFromOtherWindow(change.follow.name, change.follow.value);
+  }
+
+  /**
+   * The window is asked to close (title bar, Alt+F4, or the whole process is asked to end). Hot exit: everything,
+   * unsaved text included, is on disk before anything goes away.
+   *
+   * The main window quits Kladde: every other window writes its session first and comes back at the next start.
+   * Any other window gives its tabs back to the main window and then goes away, unless the main window was asked
+   * to close at the same moment: then it stays as it is, for the next start.
+   */
+  async function onCloseRequested(event: { preventDefault(): void }) {
+    if (isMainWindow) {
+      await Promise.all([api.windowsFlush(true).catch((e) => console.error(e)), workspace.flush(true)]);
+      // Not prevented: the window is destroyed, and Rust ends the process with it.
+      return;
     }
+    event.preventDefault();
+    let kind: "window" | "quit" = "window";
+    try {
+      kind = await api.windowCloseKind();
+    } catch (e) {
+      console.error(e);
+    }
+    if (kind === "quit") await workspace.saveSession();
+    else await workspace.closeToMain();
   }
 
   // Shortcuts the WebView would otherwise handle itself: reload, print, downloads, caret browsing, …
@@ -495,16 +537,36 @@
       workspace.onConfigSaved = (path) => void reloadConfig(path);
       workspace.attachView(editorHost);
       await workspace.restoreSession();
-      await workspace.openPaths(await api.initialPaths());
+      // Files of the command line open in the main window; so does everything else that happens once per start.
+      if (isMainWindow) await workspace.openPaths(await api.initialPaths());
       await api.showWindow();
-      // Startup is over: session restored, files from the command line opened. The e2e harness waits for this, because
-      // acting earlier races with the restore (it activates tabs and moves the focus into the editor).
-      document.documentElement.dataset.ready = "";
       if (errors.length) workspace.showNotice("error", errors.join(" "));
-      void integration.check();
-      updates.scheduleCheck();
+      if (isMainWindow) {
+        void integration.check();
+        updates.scheduleCheck();
+      }
 
-      cleanups.push(await listen<string[]>("open-paths", (e) => void workspace.openPaths(e.payload)));
+      // Events for this window alone come through `thisWindow`: a global `listen` hears those of every window.
+      // Files from Explorer or a second start go to the window that had the focus last (Rust decides).
+      cleanups.push(await thisWindow.listen<string[]>("open-paths", (e) => void workspace.openPaths(e.payload)));
+      cleanups.push(await thisWindow.listen<number>("tab-incoming", (e) => void workspace.takeOffer(e.payload)));
+      cleanups.push(await thisWindow.listen("activate-path", () => void workspace.showRequestedPath()));
+      cleanups.push(
+        await thisWindow.listen<{ name: string; follow: { name: string; value: boolean } | null }>("config-changed", (e) => void configChangedElsewhere(e.payload)),
+      );
+      cleanups.push(
+        await thisWindow.listen<boolean>("flush-session", async (e) => {
+          await workspace.flush(e.payload);
+          await api.flushAck();
+        }),
+      );
+      if (isMainWindow) {
+        cleanups.push(
+          await thisWindow.listen<string>("run-action", (e) => {
+            if (e.payload === "update.check") void updates.check(true);
+          }),
+        );
+      }
       cleanups.push(
         await getCurrentWebview().onDragDropEvent((e) => {
           if (e.payload.type === "enter" || e.payload.type === "over") dropping = true;
@@ -522,8 +584,13 @@
           else void workspace.saveSession();
         }),
       );
-      // Hot exit: everything, including unsaved text, is restored on the next start.
-      cleanups.push(await appWindow.onCloseRequested(() => workspace.saveSession()));
+      cleanups.push(await appWindow.onCloseRequested(onCloseRequested));
+      // What another window asked of this one before it listened: tabs handed over, a file to show.
+      await workspace.catchUp();
+      // Startup is over: session restored, files from the command line opened, and the window answers to the
+      // others and to being closed. The e2e harness waits for this, because acting earlier races with the restore
+      // (it activates tabs and moves the focus into the editor).
+      document.documentElement.dataset.ready = "";
       // Follow the active file while the window has focus, e.g. a growing log.
       const timer = setInterval(() => {
         const t = workspace.active;
@@ -547,7 +614,8 @@
 <div class="app">
   <TabBar />
   <DefaultEditor />
-  <UpdateBanner />
+  <!-- An update is offered once, in the main window. -->
+  {#if isMainWindow}<UpdateBanner />{/if}
 
   {#if tab?.external}
     <div class="banner">

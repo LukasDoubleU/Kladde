@@ -119,7 +119,9 @@ class Updates {
     }
     this.installing = `Downloading Kladde ${info.version}…`;
     try {
-      // The installer ends the app without a word: make sure unsaved text is on disk first (hot exit).
+      // The installer ends the app without a word: make sure unsaved text is on disk first (hot exit), in every
+      // window. They come back with their tabs at the restart.
+      await api.windowsFlush(false).catch((e) => console.error(e));
       await workspace.saveSession();
       await api.updateInstall((e) => {
         if (e.event === "installing") this.installing = `Installing Kladde ${info.version}…`;

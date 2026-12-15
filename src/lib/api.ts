@@ -179,8 +179,33 @@ export interface LocalInstallError {
   message: string;
 }
 
+/** Where a tab goes that leaves its window (`tabMove`). */
+export type MoveTarget =
+  /** A window that exists. */
+  | { kind: "window"; label: string }
+  /** A new window where the tab was dropped (physical screen pixels). */
+  | { kind: "newAt"; x: number; y: number }
+  /** A new window next to this one. */
+  | { kind: "newOffset" };
+
+/** Where a dragged tab was let go (`dropTarget`). */
+export type DropTarget = { kind: "window"; label: string } | { kind: "outside"; x: number; y: number };
+
+/** Test hook of `dropTarget`: honored only with an isolated profile, which never looks at the real pointer. */
+export interface DropHint {
+  label?: string;
+  x?: number;
+  y?: number;
+}
+
+/** A file this window has open (`text`: in a tab that can write it). */
+export interface OpenPath {
+  path: string;
+  text: boolean;
+}
+
 export const api = {
-  /** Shows and focuses the main window (a test instance stays in the background). */
+  /** Shows and focuses this window (a test instance stays in the background). */
   showWindow: () => invoke<void>("show_window"),
   initialPaths: () => invoke<string[]>("initial_paths"),
   readFile: (path: string, encoding?: string) => invoke<FileContent>("read_file", { path, encoding }),
@@ -203,8 +228,11 @@ export const api = {
   recycleRestore: (id: number) => invoke<string>("recycle_restore", { id }),
   statFile: (path: string) => invoke<FileStat>("stat_file", { path }),
   statFiles: (paths: string[]) => invoke<FileStat[]>("stat_files", { paths }),
-  /** Finishes the saves that a killed Kladde left unfinished next to these files (the old file renamed back, the finished new one swapped in); call before opening them. */
-  finishInterruptedSaves: (paths: string[]) => invoke<void>("finish_interrupted_saves", { paths }),
+  /**
+   * Finishes the saves that a killed Kladde left unfinished next to the files of the sessions (the old file renamed
+   * back, the finished new one swapped in); call before restoring tabs. Rust does it once, for all windows together.
+   */
+  finishInterruptedSaves: () => invoke<void>("finish_interrupted_saves"),
 
   largeOpen: (path: string) => invoke<LargeOpened>("large_open", { path }),
   largeInfo: (id: number) => invoke<LargeInfo>("large_info", { id }),
@@ -236,13 +264,54 @@ export const api = {
   largeRestore: (id: number, tab: string, force: boolean) =>
     invoke<LargeRestored>("large_restore", { id, tab, force }),
 
+  /** The session of this window as it was at the start (null for a window made later, and on a first start). */
   sessionLoad: () => invoke<string | null>("session_load"),
+  /** Writes the session file of this window. */
   sessionSave: (json: string) => invoke<void>("session_save", { json }),
   backupWrite: (id: string, text: string) => invoke<void>("backup_write", { id, text }),
   backupRead: (id: string) => invoke<string | null>("backup_read", { id }),
   backupVersions: (id: string) => invoke<BackupVersion[]>("backup_versions", { id }),
   backupReadVersion: (id: string, n: number) => invoke<string | null>("backup_read_version", { id, n }),
+  /** Says which tabs of this window need their backups from now on; before a session save writes any of them. */
+  backupKeep: (keep: string[]) => invoke<void>("backup_keep", { keep }),
+  /** Deletes the backups no window needs. `keep` is this window's part; Rust decides on all windows together. */
   backupPrune: (keep: string[]) => invoke<void>("backup_prune", { keep }),
+
+  /** Says which files this window has open, so no other window opens them too. */
+  windowPaths: (open: OpenPath[]) => invoke<void>("window_paths", { open }),
+  /** Whether another window has the file open; with `focus` that window shows the tab and comes to the front. */
+  pathElsewhere: (path: string, textOnly: boolean, focus: boolean) =>
+    invoke<boolean>("path_elsewhere", { path, textOnly, focus }),
+  /**
+   * Hands tabs (serialized by `Workspace.moveTabs`) to another window and waits for its answer. True: that window
+   * has them in its session on disk, drop them here. False: keep them.
+   */
+  tabMove: (target: MoveTarget, payload: string, front: boolean) => invoke<boolean>("tab_move", { target, payload, front }),
+  /** The hand-overs waiting for this window (asked once at the start; later ones come as a "tab-incoming" event). */
+  tabsOffered: () => invoke<number[]>("tabs_offered"),
+  /** Takes the tabs of a hand-over; null when the other window gave up waiting. */
+  tabTake: (id: number) => invoke<string | null>("tab_take", { id }),
+  /** The answer to a hand-over: `ok` once the tabs are in this window's session on disk. */
+  tabDone: (id: number, ok: boolean) => invoke<void>("tab_done", { id, ok }),
+  /** Where a dragged tab was let go, as the system sees it. */
+  dropTarget: (hint: DropHint | null) => invoke<DropTarget>("drop_target", { hint }),
+  /** What a close request for this window (not the main one) means: the window alone, or all of Kladde. */
+  windowCloseKind: () => invoke<"window" | "quit">("window_close_kind"),
+  /** Closes this window (not the main one) for good: its session file goes with it. */
+  windowClose: () => invoke<void>("window_close"),
+  /** Main window: makes the other windows write their sessions and waits for them. `quit`: Kladde is closing. */
+  windowsFlush: (quit: boolean) => invoke<void>("windows_flush", { quit }),
+  flushAck: () => invoke<void>("flush_ack"),
+  /** The file another window asked this one to show (after an "activate-path" event, and once at the start). */
+  takeActivation: () => invoke<{ path: string; textOnly: boolean } | null>("take_activation"),
+  /**
+   * Tells the other windows that a config file (settings, key bindings, theme) changed. `follow`: the settings page
+   * changed word wrap, spell or grammar checking, whose current state every window keeps in its session.
+   */
+  configChanged: (name: string, follow: { name: string; value: boolean } | null = null) =>
+    invoke<void>("config_changed", { name, follow }),
+  /** Runs a command in the main window, for what exists once only (the update check). */
+  runInMain: (action: string) => invoke<void>("run_in_main", { action }),
 
   /**
    * One LanguageTool check; resolves to the response JSON, rejects with { kind, status?, retryAfter?, message }.

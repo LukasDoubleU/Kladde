@@ -9,6 +9,7 @@ mod pieces;
 mod recycle;
 mod session;
 mod update;
+mod windows;
 
 use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -220,22 +221,6 @@ async fn stat_files(paths: Vec<String>) -> Result<Vec<files::FileStat>, String> 
     .await
 }
 
-/// Resolves what a Kladde killed inside a save left next to the files of the session (`files::finish_interrupted_save`).
-/// Called once before the tabs are restored, so that a tab finds its file. Best effort: a path that cannot be
-/// recovered (permissions, a drive that is not connected) is skipped and tried again at the next start.
-#[tauri::command]
-async fn finish_interrupted_saves(paths: Vec<String>) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        for path in paths {
-            if let Err(e) = files::finish_interrupted_save(&files::fs_path(Path::new(&path))) {
-                eprintln!("Could not finish an interrupted save of {path}: {e}");
-            }
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())
-}
-
 #[tauri::command]
 async fn large_open(path: String, state: State<'_, large::LargeFiles>) -> Result<large::LargeOpened, String> {
     let large = state.inner().clone();
@@ -364,16 +349,6 @@ async fn large_journal_exists(app: AppHandle, tab: String) -> Result<bool, Strin
 }
 
 #[tauri::command]
-async fn session_load(app: AppHandle) -> Result<Option<String>, String> {
-    session::load(&app)
-}
-
-#[tauri::command]
-async fn session_save(app: AppHandle, json: String) -> Result<(), String> {
-    session::save(&app, &json)
-}
-
-#[tauri::command]
 async fn backup_write(app: AppHandle, id: String, text: String) -> Result<(), String> {
     session::backup_write(&app, &id, &text)
 }
@@ -391,11 +366,6 @@ async fn backup_versions(app: AppHandle, id: String) -> Result<Vec<session::Back
 #[tauri::command]
 async fn backup_read_version(app: AppHandle, id: String, n: u32) -> Result<Option<String>, String> {
     session::backup_read_version(&app, &id, n)
-}
-
-#[tauri::command]
-async fn backup_prune(app: AppHandle, keep: Vec<String>) -> Result<(), String> {
-    session::backup_prune(&app, &keep)
 }
 
 /// One LanguageTool check request (see languagetool.rs); the blocking HTTP call runs off the async runtime.
@@ -592,17 +562,20 @@ fn background_browser_args(devtools_port: Option<u16>) -> String {
     args
 }
 
-/// Creates the main window from its config (`create: false` there), so an isolated profile can set up
-/// the window and WebView2 itself.
-fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
-    let config = app
+/// Creates a window: the main one, or another one for tabs that were moved out (windows.rs). Every window is
+/// made here and nowhere else, from the one window config (`create: false` there), so each has the same
+/// navigation guards, the same page and CSP, and the same set-up of an isolated profile. `geometry` is where a
+/// window other than the main one goes (the main window's place is the window-state plugin's).
+pub(crate) fn create_window(app: &AppHandle, label: &str, geometry: Option<windows::Geometry>) -> tauri::Result<()> {
+    let mut config = app
         .config()
         .app
         .windows
         .iter()
-        .find(|w| w.label == "main")
+        .find(|w| w.label == windows::MAIN)
         .cloned()
         .expect("tauri.conf.json defines the main window");
+    config.label = label.to_string();
     // Only a `tauri dev` build also trusts the Vite dev server (and may reload).
     let dev_url = if cfg!(dev) { app.config().build.dev_url.clone() } else { None };
     let guard = std::sync::Arc::new(navigation::Guard::new(dev_url));
@@ -629,7 +602,8 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
             .focused(false)
             .focusable(false)
             .skip_taskbar(true)
-            // Its own WebView2 profile, never the one of the normal installation.
+            // Its own WebView2 profile, never the one of the normal installation. All windows of a process
+            // must name the same folder and the same browser arguments, or WebView2 refuses the second one.
             .data_directory(dir.join("webview"))
             // WebView2's environment variables for browser arguments are not honored everywhere (the GitHub
             // Windows runner ignores them), so the DevTools port for the e2e harness is passed here.
@@ -639,7 +613,10 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<()> {
     cancel_unparseable_navigations(&window);
     cancel_frame_navigations(&window);
     if isolated.is_some() {
+        // Never placed on a monitor: `geometry` is only what `window_list` reports for it.
         show_in_background(&window)?;
+    } else if let Some(geometry) = geometry {
+        windows::place(&window, windows::onto_monitors(geometry, &windows::work_areas(app)));
     }
     Ok(())
 }
@@ -663,7 +640,7 @@ fn cancel_unparseable_navigations(window: &tauri::WebviewWindow) {
             let handler = NavigationStartingEventHandler::create(Box::new(
                 |_, args: Option<ICoreWebView2NavigationStartingEventArgs>| {
                     let Some(args) = args else { return Ok(()) };
-                    let mut uri = windows::core::PWSTR::null();
+                    let mut uri = ::windows::core::PWSTR::null();
                     args.Uri(&mut uri)?;
                     let raw = webview2_com::take_pwstr(uri);
                     if navigation::cancels_unparseable(&raw) {
@@ -706,7 +683,7 @@ fn cancel_frame_navigations(window: &tauri::WebviewWindow) {
             let handler = NavigationStartingEventHandler::create(Box::new(
                 |_, args: Option<ICoreWebView2NavigationStartingEventArgs>| {
                     let Some(args) = args else { return Ok(()) };
-                    let mut uri = windows::core::PWSTR::null();
+                    let mut uri = ::windows::core::PWSTR::null();
                     args.Uri(&mut uri)?;
                     let raw = webview2_com::take_pwstr(uri);
                     if navigation::cancels_frame_navigation(&raw) {
@@ -740,7 +717,8 @@ fn show_in_background(window: &tauri::WebviewWindow) -> tauri::Result<()> {
         SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNA, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
     };
     let hwnd = window.hwnd()?.0;
-    // SAFETY: plain Win32 calls on our own, live window, on the thread that owns it.
+    // SAFETY: plain Win32 calls on our own, live window (from the thread that owns it, or from a command's
+    // thread, which Windows hands over to the owner).
     unsafe {
         // A tool window has no taskbar button and is not in Alt+Tab.
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
@@ -757,16 +735,27 @@ fn show_in_background(_window: &tauri::WebviewWindow) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Shows the main window once the first tab is rendered (it starts hidden to avoid a flash). A test
-/// instance is already shown off screen (`show_in_background`) and must not be activated: `show()` would
-/// activate it and `set_focus` even simulates an Alt key press to get the foreground.
+/// Shows a window once its first tab is rendered (it starts hidden to avoid a flash). A test instance is
+/// already shown off screen (`show_in_background`) and must not be activated: `show()` would activate it and
+/// `set_focus` even simulates an Alt key press to get the foreground. At the start the main window ends up in
+/// front of the other windows that came back with it; a window made later (a moved tab) takes the focus itself.
 #[tauri::command]
-fn show_window(window: tauri::WebviewWindow) -> Result<(), String> {
+fn show_window(app: AppHandle, window: tauri::WebviewWindow, state: State<'_, windows::Windows>) -> Result<(), String> {
+    let starting = !state.all_shown();
+    let last = state.shown(window.label());
     if session::isolated_profile().is_some() {
         return Ok(());
     }
     window.show().map_err(|e| e.to_string())?;
-    window.set_focus().map_err(|e| e.to_string())
+    if !starting {
+        return window.set_focus().map_err(|e| e.to_string());
+    }
+    if last {
+        if let Some(main) = app.get_webview_window(windows::MAIN) {
+            let _ = main.set_focus();
+        }
+    }
+    Ok(())
 }
 
 /// Where to get the WebView2 runtime (Microsoft's page with the Evergreen installers).
@@ -839,10 +828,11 @@ pub fn run() {
         // Must be registered first: a second launch hands its files to the running window.
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
             let paths = paths_from_args(argv.into_iter().skip(1), Path::new(&cwd));
-            let _ = app.emit("open-paths", paths);
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.set_focus();
+            // To the window that had the focus last: that is where the user works.
+            let label = app.state::<windows::Windows>().last_focused();
+            let _ = app.emit_to(label.as_str(), "open-paths", paths);
+            if let Some(window) = app.get_webview_window(&label) {
+                windows::raise(&window);
             }
         }));
         // Not for an isolated profile: the window state lives in the normal config folder, and file dialogs,
@@ -852,6 +842,9 @@ pub fn run() {
                 tauri_plugin_window_state::Builder::default()
                     // The frontend shows the window once the first tab is rendered.
                     .with_state_flags(StateFlags::all() & !StateFlags::VISIBLE)
+                    // Only the main window: the places of the others are kept with their sessions
+                    // (windows.rs), by labels that are given out anew.
+                    .with_filter(|label| label == windows::MAIN)
                     .build(),
             )
             .plugin(tauri_plugin_dialog::init())
@@ -870,8 +863,35 @@ pub fn run() {
             app.manage(lt_server::Managed::new(move |state| {
                 let _ = handle.emit("languagetool-state", state);
             }));
-            create_main_window(app.handle())?;
+            // The sessions of all windows are read once, before any window exists: each tab comes back in
+            // one window only, and no window prunes backups before every other one is known (windows.rs).
+            let dir = session::data_dir(app.handle())?;
+            let startup = windows::read_startup(&dir);
+            let others = startup.windows.clone();
+            let state = windows::Windows::new(startup, windows::load_geometry(&dir));
+            let places: Vec<_> = others.iter().map(|label| state.geometry_of(label)).collect();
+            app.manage(state);
+            create_window(app.handle(), windows::MAIN, None)?;
+            for (label, geometry) in others.iter().zip(places) {
+                // A window that cannot be made keeps its session file for the next start; nothing of it is
+                // pruned meanwhile, because it never says what it holds.
+                if let Err(e) = create_window(app.handle(), label, geometry) {
+                    eprintln!("[windows] could not open {label}: {e}");
+                }
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            let app = window.app_handle();
+            match event {
+                tauri::WindowEvent::Focused(true) => app.state::<windows::Windows>().focused(window.label()),
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => windows::track(app, window),
+                tauri::WindowEvent::CloseRequested { .. } if window.label() == windows::MAIN => {
+                    app.state::<windows::Windows>().main_close_requested();
+                }
+                tauri::WindowEvent::Destroyed => windows::destroyed(app, window.label()),
+                _ => {}
+            }
         })
         .invoke_handler(tauri::generate_handler![
             frontend_log,
@@ -889,7 +909,7 @@ pub fn run() {
             recycle_restore,
             stat_file,
             stat_files,
-            finish_interrupted_saves,
+            windows::finish_interrupted_saves,
             large_open,
             large_info,
             large_lines,
@@ -904,13 +924,30 @@ pub fn run() {
             large_backup,
             large_restore,
             large_journal_exists,
-            session_load,
-            session_save,
+            windows::session_load,
+            windows::session_save,
             backup_write,
             backup_read,
             backup_versions,
             backup_read_version,
-            backup_prune,
+            windows::backup_keep,
+            windows::backup_prune,
+            windows::window_paths,
+            windows::path_elsewhere,
+            windows::take_activation,
+            windows::tab_move,
+            windows::tabs_offered,
+            windows::tab_take,
+            windows::tab_done,
+            windows::drop_target,
+            windows::window_close_kind,
+            windows::window_close,
+            windows::windows_flush,
+            windows::flush_ack,
+            windows::config_changed,
+            windows::run_in_main,
+            windows::window_list,
+            windows::test_close_window,
             config_read,
             config_file,
             config_dir,
@@ -929,8 +966,15 @@ pub fn run() {
             update::update_status,
             update::update_install,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Kladde");
+        .build(tauri::generate_context!())
+        .expect("error while running Kladde")
+        .run(|app, event| {
+            // However the process ends (the main window closed, an update's installer): the windows that are
+            // open now come back at the next start, so their going away is not a "closed by the user".
+            if let tauri::RunEvent::ExitRequested { .. } = event {
+                app.state::<windows::Windows>().exiting();
+            }
+        });
 }
 
 #[cfg(test)]

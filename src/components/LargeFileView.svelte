@@ -44,9 +44,11 @@
 
   type ViewLine = LargeLine & { spans: Span[] };
 
-  let total = $state(1);
+  // A tab that came from another window continues where it was shown there (`workspace.moveTabs`).
+  const seed = untrack(() => workspace.takeLargeView(tab.id));
+  let total = $state(seed?.total ?? 1);
   let done = $state(false);
-  let topLine = $state(0);
+  let topLine = $state(seed?.topLine ?? 0);
   let lines: ViewLine[] = $state([]);
   let linesStart = $state(0);
   let height = $state(0);
@@ -59,8 +61,8 @@
   let searchMessage = $state("");
 
   // Caret (head) and the other end of the selection (anchor).
-  let anchor: Pos = $state({ line: 0, col: 0 });
-  let head: Pos = $state({ line: 0, col: 0 });
+  let anchor: Pos = $state(seed?.anchor ?? { line: 0, col: 0 });
+  let head: Pos = $state(seed?.head ?? { line: 0, col: 0 });
   /** Column that Up/Down try to keep. */
   let goalCol: number | null = null;
   let focused = $state(false);
@@ -763,7 +765,13 @@
   }
 
   $effect(() => {
-    workspace.largeApi = { gotoLine, focusSearch, focus: () => input?.focus(), run: (cmd) => enqueue(() => command(cmd)) };
+    workspace.largeApi = {
+      gotoLine,
+      focusSearch,
+      focus: () => input?.focus(),
+      run: (cmd) => enqueue(() => command(cmd)),
+      viewState: () => ({ topLine, total, anchor: { ...anchor }, head: { ...head } }),
+    };
     return () => (workspace.largeApi = null);
   });
 

@@ -11,7 +11,8 @@
     settingNames,
     type Settings,
   } from "../lib/settings-schema";
-  import { defaultSettings, settings, settingsStatus, updateSettingsFile } from "../lib/settings.svelte";
+  import { api } from "../lib/api";
+  import { defaultSettings, settings, SETTINGS_FILE, settingsStatus, updateSettingsFile } from "../lib/settings.svelte";
   import { formatLastCheck } from "../lib/update-time";
   import { updates } from "../lib/updates.svelte";
   import { workspace } from "../lib/workspace.svelte";
@@ -64,7 +65,11 @@
   async function write(name: Name, value: unknown) {
     const error = await updateSettingsFile({ [name]: value === defaultSettings[name] ? undefined : value });
     if (error) workspace.showNotice("error", error);
-    else if (name === "wordWrap" || name === "spellCheck" || name === "grammarCheck") workspace.followSetting(name);
+    else if (name === "wordWrap" || name === "spellCheck" || name === "grammarCheck") {
+      workspace.followSetting(name);
+      // The other windows keep their own current state of these three: they follow as this one does.
+      void api.configChanged(SETTINGS_FILE, { name, value: settings[name] }).catch((e) => console.error(e));
+    }
   }
 
   /** Writes the new value of a setting. A value equal to the default removes the entry from settings.json. */
