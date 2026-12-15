@@ -2,6 +2,26 @@
 
 All notable changes to Kladde. Versions follow [Semantic Versioning](https://semver.org), commit messages
 [Conventional Commits](https://www.conventionalcommits.org).
+## [0.16.0](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.16.0) – 2026-12-15
+
+### 🚀 Features
+
+- **ui:** Move a tab into a new window ([afd769c](https://github.com/LukasDoubleU/Kladde/commit/afd769cd1d59611aa78c6c8ab189680bd4407113))
+
+### 🐛 Bug fixes
+
+- **preview:** Keep the scroll position of the preview-only view per tab ([d812068](https://github.com/LukasDoubleU/Kladde/commit/d8120689564445236bf8bf979c84bca88fd0368d))
+- **ui:** Keep a tab drag alive over the document viewer ([e5a30f9](https://github.com/LukasDoubleU/Kladde/commit/e5a30f9838ada90c86c82f27c69c16098f576e3f))
+- **windows:** Keep the backups of a window that went away on its own ([9f7cb16](https://github.com/LukasDoubleU/Kladde/commit/9f7cb16c36c58f885d3f02f9a39f86fd78cccead))
+
+### 📚 Documentation
+
+- Describe several windows ([4679488](https://github.com/LukasDoubleU/Kladde/commit/46794883fbfc06988c099bab596a0009fd782bd1))
+
+### 🧪 Tests
+
+- **e2e:** Cover moving tabs between windows ([719ecb3](https://github.com/LukasDoubleU/Kladde/commit/719ecb330a0e594769add7d26b6aebf30848072f))
+- **e2e:** Move image, document and Markdown tabs between windows ([698cf8b](https://github.com/LukasDoubleU/Kladde/commit/698cf8b5ca01609bd9faaafaa54a51e18b6e1e61))
 ## [0.15.0](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.15.0) – 2026-12-14
 
 ### 🚀 Features
