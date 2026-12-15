@@ -145,12 +145,13 @@
     background: var(--bg);
   }
   .markdown {
-    max-width: 860px;
+    /* In em, so the column grows with the zoom: about 110 characters a line, on any screen. */
+    max-width: 62em;
     margin: 0 auto;
     padding: 16px 28px 40vh;
     font-family: var(--ui-font);
     font-size: calc(var(--editor-font-size) + 1px);
-    line-height: 1.6;
+    line-height: 1.45;
     color: var(--fg);
     word-wrap: break-word;
   }
@@ -186,7 +187,15 @@
   .markdown :global(blockquote),
   .markdown :global(table),
   .markdown :global(pre) {
-    margin: 0 0 1em;
+    margin: 0 0 0.8em;
+  }
+  /* A list with blank lines between its items wraps each in a paragraph: keep such items close together. */
+  .markdown :global(li > p) {
+    margin-bottom: 0.3em;
+  }
+  .markdown :global(li > ul),
+  .markdown :global(li > ol) {
+    margin-bottom: 0.3em;
   }
   .markdown :global(a) {
     color: var(--link);
