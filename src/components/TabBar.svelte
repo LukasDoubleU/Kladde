@@ -26,12 +26,18 @@
       return;
     }
     if (e.button !== 0) return;
+    // A press whose release never arrived (it happened outside the window) must not leave a drag behind.
+    endDrag();
     workspace.activate(tab.id);
     drag = { id: tab.id, startX: e.clientX, moved: false, el: e.currentTarget as Element, pointerId: e.pointerId };
     capturePointer(e);
     // The drag is followed on the window: the capture brings the moves outside the tab (and outside the window)
     // here, and a capture that is lost on the way does not leave the drag hanging.
     for (const [type, handler] of DRAG_EVENTS) window.addEventListener(type, handler, true);
+    // Without the capture, a move over a frame (the document viewer) would go into the frame and never arrive here:
+    // frames ignore the pointer while a tab is held. Only for a real press, which is always followed by a release,
+    // a cancel or a move without a button (`onPointerMove`); a made-up event may come alone.
+    if (e.isTrusted) document.documentElement.classList.add("tab-drag");
   }
 
   /** Outside the window, or clearly above or below the tab bar. The pointer is captured, so moves keep coming. */
@@ -49,6 +55,11 @@
 
   function onPointerMove(e: PointerEvent) {
     if (!drag || e.pointerId !== drag.pointerId) return;
+    // The button is up and the release was missed: the drag is over, nothing is dropped.
+    if (e.buttons === 0) {
+      endDrag();
+      return;
+    }
     const tab = workspace.tabs.find((t) => t.id === drag!.id);
     if (tab && workspace.canMove(tab) && leftTabBar(e)) {
       drag.moved = true;
@@ -69,6 +80,7 @@
 
   function endDrag() {
     for (const [type, handler] of DRAG_EVENTS) window.removeEventListener(type, handler, true);
+    document.documentElement.classList.remove("tab-drag");
     drag = null;
     detach = null;
   }
@@ -283,6 +295,10 @@
     background: var(--accent);
   }
   /* Dragged out of the tab bar, or on its way into another window. */
+  :global(html.tab-drag iframe) {
+    pointer-events: none;
+  }
+
   .tab.leaving {
     opacity: 0.45;
   }
