@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from "no
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
+import { makeDocx } from "./docx-fixtures.mjs";
 import { launch, removeProfile, tempProfile, writeFixture } from "./kladde.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -820,5 +821,72 @@ test("the update check runs once, in the main window, whichever window asks for 
     await app.kill();
     await removeProfile(profile);
     server.close();
+  }
+});
+
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+const DOCUMENT_TEXT = "document.querySelector('.fill:not(.hidden) .document-view')?.querySelector('.frame')?.contentDocument?.querySelector('.docx-wrapper')?.innerText ?? ''";
+const documentShows = (text) => `(${DOCUMENT_TEXT}).includes(${JSON.stringify(text)})`;
+const imageShown = "(() => { const i = document.querySelector('.image-view img'); return !!i && i.complete && i.naturalWidth === 1; })()";
+const previewShows = (heading) => `document.querySelector('.preview .markdown h1')?.textContent === ${JSON.stringify(heading)}`;
+const footer = (win) => win.eval("document.querySelector('footer').innerText");
+
+test("image, Word document and Markdown tabs move with what they show", async () => {
+  const profile = tempProfile("kladde-windows-kinds");
+  const dir = join(profile, "files");
+  const a = writeFixture(dir, "a.txt", "alpha\n");
+  const pic = writeFixture(dir, "pic.png", PNG);
+  const doc = writeFixture(dir, "doc.docx", await makeDocx({ pages: 1, marker: "Moved document" }));
+  // UTF-16 with a BOM and CRLF: what a tab knows about its file besides the text.
+  const notes = writeFixture(dir, "notes.md", Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("# Title\r\n\r\nbody text\r\n", "utf16le")]));
+  const app = await launch({ port: 9521, profile, files: [a, pic, doc, notes] });
+  try {
+    await app.waitFor(active("notes.md"));
+    const sessionTab = (label) => sessionOf(profile, label)?.tabs.find((t) => t.title === "notes.md");
+    if (!(await app.eval(previewShows("Title")))) await palette(app, "Toggle Markdown preview");
+    await app.waitFor(previewShows("Title"));
+    assert.match(await footer(app), /UTF-16/);
+    assert.match(await footer(app), /CRLF/);
+    await until(() => sessionTab("main") && sessionTab("main").preview !== "off", "the session to know the preview");
+    const before = sessionTab("main");
+
+    const second = await moveToNewWindow(app, app, "notes.md", "w-1");
+    await second.waitFor(previewShows("Title"));
+    assert.match(await footer(second), /UTF-16/);
+    assert.match(await footer(second), /CRLF/);
+    await until(() => sessionTab("w-1"), "the session of the new window");
+    const { cursor: _c, scrollTop: _s, ...kept } = before;
+    const { cursor: _c2, scrollTop: _s2, ...now } = sessionTab("w-1");
+    assert.deepEqual(now, kept, "the tab is the same one: id, encoding, BOM, line endings, language, preview");
+    // Saving there writes the file as it was encoded.
+    await focusEditor(second);
+    await second.key("Ctrl+End");
+    await second.type("more");
+    await second.key("Ctrl+S");
+    await second.waitFor("!document.querySelector('.tab.dirty')");
+    assert.deepEqual(readFileSync(notes), Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("# Title\r\n\r\nbody text\r\nmore", "utf16le")]));
+
+    await dragOut(app, "pic.png", { label: "w-1" });
+    await second.waitFor(`${active("pic.png")} && ${imageShown}`, 10000);
+    await dragOut(app, "doc.docx", { label: "w-1" });
+    await second.waitFor(active("doc.docx"));
+    await second.waitFor(documentShows("Moved document"), 30000);
+    assert.deepEqual(await overview(app), { main: { tabs: ["a.txt"], dirty: [] }, "w-1": { tabs: ["notes.md", "pic.png", "doc.docx"], dirty: [] } });
+
+    // And back, when their window closes.
+    await app.closeWindow("w-1");
+    await app.waitForWindows(["main"]);
+    await app.waitFor(hasTab("doc.docx"));
+    assert.deepEqual(await titles(app), ["a.txt", "notes.md", "pic.png", "doc.docx"]);
+    await showTab(app, "doc.docx");
+    await app.waitFor(documentShows("Moved document"), 30000);
+    await showTab(app, "pic.png");
+    await app.waitFor(imageShown, 10000);
+    await showTab(app, "notes.md");
+    await app.waitFor(previewShows("Title"));
+    assert.match(await footer(app), /UTF-16/);
+  } finally {
+    await app.kill();
+    await removeProfile(profile);
   }
 });

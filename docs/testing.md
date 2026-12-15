@@ -95,7 +95,7 @@ Rules:
 | settings | 9352–9353 |
 | theme | 9348, 9381–9383 |
 | update | 9349, 9359–9362, 9366–9368, 9394–9396 |
-| windows | 9510–9520 (one app at a time; a port is reused for the restarts of its profile); 9521–9529 are kept for it |
+| windows | 9510–9521 (one app at a time; a port is reused for the restarts of its profile); 9522–9529 are kept for it |
 | `scripts/screenshots.mjs` (not a test) | 9490–9491 |
 
 Free for new files: 9530 and up (9448, 9482, 9496–9499 and 9509 are free) (9380 and 9390 are taken by hot-exit now).
@@ -136,8 +136,9 @@ Free for new files: 9530 and up (9448, 9482, 9496–9499 and 9509 are free) (938
   for real clicks.
 - **Pointer capture in a background window:** a tab holds the pointer while it is dragged, but a window that is not
   in front loses the capture with the first move (`lostpointercapture`, no `pointercancel`), and the moves then go
-  to whatever is under the pointer. The tab bar therefore follows a drag with listeners on the window, which also
-  keeps a drag alive for a user whose capture is taken away; `windows.test.mjs` drags with CDP mouse events.
+  to whatever is under the pointer. The tab bar therefore follows a drag with listeners on the window, and frames
+  (the document viewer) ignore the pointer meanwhile (`html.tab-drag`), or a move over one would end in the frame.
+  That also keeps a drag alive for a user whose capture is taken away; `windows.test.mjs` drags with CDP mouse events.
 - **Events of another window:** a page's global `listen` also receives what Rust emits to one other window
   (`emit_to`). Listen with `thisWindow.listen` for anything addressed to a window, or a test with two windows sees
   every tab handed over twice.
