@@ -92,14 +92,14 @@ Rules:
 | preview | 9346, 9376, 9508 |
 | recycle | 9461–9467 (one app at a time; 9461–9463 are reused) |
 | rename | 9500–9507 (one app at a time; the ports are reused) |
-| robustness | 9483–9489 (the WebView2 test starts no DevTools port) |
+| robustness | 9483–9489, 9550 (the WebView2 test starts no DevTools port) |
 | settings | 9352–9353 |
 | theme | 9348, 9381–9383 |
 | update | 9349, 9359–9362, 9366–9368, 9394–9396 |
 | windows | 9510–9521 (one app at a time; a port is reused for the restarts of its profile); 9522–9529 are kept for it |
 | `scripts/screenshots.mjs` (not a test) | 9490–9491 |
 
-Free for new files: 9550 and up (9448, 9482, 9496–9499 and 9509 are free) (9380 and 9390 are taken by hot-exit now).
+Free for new files: 9551 and up (9448, 9482, 9496–9499 and 9509 are free) (9380 and 9390 are taken by hot-exit now).
 
 ## Environment variables
 

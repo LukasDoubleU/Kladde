@@ -391,6 +391,10 @@ function blobToBase64(blob: Blob): Promise<string> {
 const PUBLIC_SERVER_CONSENT = "kladde.languageToolPublicServer";
 const PUBLIC_SERVER = "https://api.languagetool.org";
 
+/** How the notices about unsaved text that is not on disk begin: they go away once it is (`saveSucceeded`). */
+const BACKUP_FAILED = "Could not back up the unsaved changes";
+const SESSION_FAILED = "Could not save the list of open tabs";
+
 class Workspace {
   tabs: Tab[] = $state([]);
   activeId: string | null = $state(null);
@@ -444,6 +448,9 @@ class Workspace {
   private navigating = false;
   private previewTimer = 0;
   private sessionTimer = 0;
+  /** Another try after a save that could not write everything, and how many of these tries failed in a row. */
+  private retryTimer = 0;
+  private failedRetries = 0;
   private noticeTimer = 0;
   private sessionChain: Promise<void> = Promise.resolve();
   /** The tabs `session.json` on disk lists with `hasBackup`: what a crash right now would restore backups for. */
@@ -3134,19 +3141,47 @@ class Workspace {
   private saveSessionChecked(): Promise<boolean> {
     clearTimeout(this.sessionTimer);
     this.sessionTimer = 0;
+    clearTimeout(this.retryTimer);
     // A window that is closing has given its tabs away: its session file is gone and must stay gone.
     if (this.closed) return Promise.resolve(false);
     const run = this.sessionChain
       .then(() => this.writeSession())
       .then(
-        () => true,
+        (complete) => {
+          if (complete) this.saveSucceeded();
+          else this.retrySession();
+          return true;
+        },
         (e) => {
           console.error(e);
+          this.retrySession();
           return false;
         },
       );
     this.sessionChain = run.then(() => {});
     return run;
+  }
+
+  /**
+   * A backup or the session could not be written, e.g. because a virus scanner or a sync client holds the file:
+   * tried again after 2 s, then less and less often (at most every 30 s), so the text is safe without another
+   * edit. An edit still saves as before (this timer is not the one of `scheduleSession`), and only a failed
+   * retry makes the wait longer: typing during a short hold must not.
+   */
+  private retrySession() {
+    clearTimeout(this.retryTimer);
+    if (this.closed) return;
+    const delay = Math.min(30_000, 2000 * 2 ** this.failedRetries);
+    this.retryTimer = window.setTimeout(() => {
+      this.failedRetries++;
+      void this.saveSession();
+    }, delay);
+  }
+
+  /** Everything is on disk (again): a notice that says otherwise is no longer true. */
+  private saveSucceeded() {
+    this.failedRetries = 0;
+    if (this.notice?.text.startsWith(BACKUP_FAILED) || this.notice?.text.startsWith(SESSION_FAILED)) this.notice = null;
   }
 
   /** Whether a tab has unsaved content that hot exit keeps as a backup (a large tab: as a journal). */
@@ -3195,8 +3230,10 @@ class Workspace {
    * its tab), then the backups, then the pruning. A crash in between leaves a session that names a backup
    * which is missing (the restore opens the file as it is on disk, or skips an untitled tab) or older
    * (restored as it is).
+   *
+   * Resolves with false when a backup could not be written, and throws when the session could not.
    */
-  private async writeSession() {
+  private async writeSession(): Promise<boolean> {
     if (this.active?.kind === "text" && this.view) {
       const rt = this.runtime.get(this.active.id);
       if (rt) {
@@ -3287,23 +3324,35 @@ class Workspace {
         console.error(e);
       }
     }
+    let complete = true;
     for (const { tab, rt, state, version, journal, write } of snapshot) {
       if (!write || !rt) continue;
       // A backup that cannot be written (disk full, …) must not stop the session from being saved; it is
-      // tried again with the next change, and the user is told. The version only counts as backed up once
-      // it is on disk; until then the session names a backup that is missing or older, which the restore handles.
+      // tried again with the next change or after a while (`retrySession`), and the user is told. The version only
+      // counts as backed up once it is on disk; until then the session names a backup that is missing or older,
+      // which the restore handles.
       try {
         if (journal) await api.largeBackup(tab.largeId!, tab.id);
         else await api.backupWrite(tab.id, state!.doc.toString());
         rt.backedUp = version;
       } catch (e) {
-        this.showNotice("error", `Could not back up the unsaved changes of ${tab.title}: ${e}`);
+        complete = false;
+        this.showNotice("error", `${BACKUP_FAILED} of ${tab.title}: ${e}`);
       }
     }
     // The same session again is only skipped when the first one reached the disk.
     const after = describe((s) => s.needsBackup);
-    if (!listedFirst || after.json !== before!.json) await put(after);
+    if (!listedFirst || after.json !== before!.json) {
+      try {
+        await put(after);
+      } catch (e) {
+        // Usually over in a moment: the user is only told when the retry fails as well.
+        if (this.failedRetries > 0) this.showNotice("error", `${SESSION_FAILED}: ${e}`);
+        throw e;
+      }
+    }
     await api.backupPrune(keep);
+    return complete;
   }
 
   /** Offers the older backup versions of the active tab and opens the chosen one in a new tab. */
@@ -3660,6 +3709,7 @@ class Workspace {
     // No session write of this window may follow: it would bring the file back, with tabs that live elsewhere now.
     this.closed = true;
     clearTimeout(this.sessionTimer);
+    clearTimeout(this.retryTimer);
     await this.sessionChain;
     try {
       await api.windowClose();

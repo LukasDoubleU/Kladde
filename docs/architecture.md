@@ -368,6 +368,11 @@ Key mechanisms:
   same). A backup is only marked as written (`rt.backedUp = version`) after it was, and one that fails (disk full)
   tells the user and is retried with the next change; the session then names a backup that is missing or
   older, which the restore copes with.
+- **A save that failed is tried again without another edit** (`retrySession`): a file that a virus scanner or a sync
+  client holds longer than `write_atomic` tries (about 0.3 s) must not leave the last text unsaved until the next
+  key press. 2 s after the failure, then doubling with each failed retry up to 30 s; an edit or a focus loss still
+  saves as before. The notice goes away once everything is on disk; a session that could not be written is only
+  reported when the retry fails too.
 - **Restore after a crash between the writes:** a tab the session lists with `hasBackup` that has no backup
   file (nor an older version) opens from the file on disk, not dirty, without an error (the text of the last few hundred
   milliseconds never reached the disk, which no order of writes can change); an untitled tab with a missing

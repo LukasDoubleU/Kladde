@@ -159,6 +159,45 @@ test("a file another program holds is not saved: the notice says so, and saving 
   }
 });
 
+test("a backup or session that cannot be written for a moment is written once it can be, without another edit", async () => {
+  const dir = profile("backup-held");
+  const app = await launch({ port: 9550, profile: dir });
+  const data = join(dir, "data");
+  const session = () => JSON.parse(readFileSync(join(data, "session.json"), "utf8"));
+  const named = () => session().tabs.map((t) => t.title);
+  let release;
+  try {
+    await edit(app, "first");
+    await until(() => backups(dir).includes("first"), "the first backup");
+    const [name] = readdirSync(join(data, "backup")).filter((n) => /^[^.]+\.txt$/.test(n));
+
+    // A virus scanner that takes longer than the renames of `write_atomic` are tried again.
+    release = await holdFile(join(data, "backup", name));
+    await edit(app, "second ");
+    await app.waitFor(noticeMatches(/Could not back up the unsaved changes/));
+    assert.deepEqual(backups(dir), ["first"]);
+    await release();
+    release = null;
+    await until(() => backups(dir).includes("second first"), "the backup after the file was released");
+    await app.waitFor("!/Could not back up/.test(document.querySelector('.notice span')?.textContent ?? '')");
+
+    release = await holdFile(join(data, "session.json"));
+    const before = named().length;
+    await app.eval("document.querySelector('.tabbar .new').click(), true");
+    await sleep(100);
+    await edit(app, "third");
+    await until(() => backups(dir).includes("third"), "the backup of the new tab");
+    await sleep(1000);
+    assert.equal(named().length, before);
+    await release();
+    release = null;
+    await until(() => named().length === before + 1 && session().tabs.every((t) => t.hasBackup), "the session after the file was released");
+  } finally {
+    await release?.();
+    await app.kill();
+  }
+});
+
 /** Rewrites a file as another program would, with a modification time that surely differs. */
 function changeOnDisk(file, text, secondsAhead) {
   writeFileSync(file, text);
