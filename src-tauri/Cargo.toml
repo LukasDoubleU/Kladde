@@ -34,7 +34,7 @@ sha2 = "0.10"
 # Reads and writes .mdz archives, used in mdz.rs only. Pinned: version 0.1.0 of a young crate that was read before it was
 # taken in (docs/decisions.md); an update is read again.
 mdzip-core = "=0.1.0"
-zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
 # The same versions Tauri uses (Cargo.lock): the navigation guard registers a WebView2 event handler.

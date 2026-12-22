@@ -1064,7 +1064,7 @@ Older versions of Kladde do not know `archiveEntry` and would take the tab for a
 
 ## Bundle and size policy
 
-- The main bundle (~720 kB, ~245 kB gzip) contains CodeMirror, markdown-it, DOMPurify and the UI. Everything big
+- The main bundle (~845 kB, ~280 kB gzip) contains CodeMirror, markdown-it, DOMPurify and the UI. Everything big
   is a **dynamic import** that loads on first use: the settings page, language grammars, `@codemirror/merge`, `@codemirror/lint` and
   grammar checking, Prettier and its plugins, sql-formatter, Mermaid (many chunks, up to ~1.5 MB for elk), KaTeX, the
   document viewer with docx-preview and JSZip (~180 kB, ~54 kB gzip together). Never import these statically.
