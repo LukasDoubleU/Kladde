@@ -595,6 +595,17 @@ test("a change by another program: an unchanged tab follows with its images, a c
   });
 });
 
+test("an image that another program replaced is shown again in Live Preview, though the text is the same", async () => {
+  const file = writeFixture(folder("external-image"), "trip.mdz", zipOf());
+  await session({ port: 9538, paths: [file], settings: { markdownPreview: "off" } }, async (app) => {
+    await app.waitFor(activeIs("trip.mdz"));
+    await app.waitFor(imageOf(".cm-content", 31), 10000);
+    writeFileSync(file, makeZip([["manifest.json", JSON.stringify(MANIFEST)], ["index.md", NOTE], ["images/view.png", png(62)]]));
+    await app.waitFor(imageOf(".cm-content", 62), 10000);
+    assert.deepEqual((await app.state()).dirty, []);
+  });
+});
+
 test("a renamed archive stays one, whatever it is called", async () => {
   const dir = folder("rename");
   const before = zipOf();

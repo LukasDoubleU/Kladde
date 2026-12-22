@@ -922,7 +922,11 @@ class Workspace {
 
   /** Brings Live Preview of a tab in line with its language, mode and folder. */
   private applyLivePreview(tab: Tab) {
-    if (tab.kind === "text") this.reconfigure(tab, liveView.reconfigure(this.liveViewExtension(tab)));
+    if (tab.kind !== "text") return;
+    this.reconfigure(tab, liveView.reconfigure(this.liveViewExtension(tab)));
+    // The archive of a tab is the same object before and after another version of the file was read, so the view sees
+    // no difference: without this it goes on showing the old images when the text is the same.
+    if (tab.archiveEntry !== null && tab.id === this.activeId) this.view?.dispatch({ effects: imagesArrived() });
   }
 
   /** Switches the shown Markdown tab between Live Preview and Source. Only the view changes, never the text. */
