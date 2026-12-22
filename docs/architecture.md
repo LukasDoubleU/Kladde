@@ -29,6 +29,7 @@ How Kladde is built and why. For product decisions see [decisions.md](decisions.
 | `navigation.rs` | What the main webview may navigate to (own origin; web and mail links go to the system; the rest is cancelled) and what a new-window request does: pure URL classification, unit-tested (see "Security and Tauri configuration") |
 | `files.rs` | Renaming a file in its folder without replacing anything (`rename_in_folder`, `check_file_name`); reading with encoding detection (BOM → UTF-8 validity → chardetng), BOM and line-ending handling, writing with `write_safely` (a user's files) and `write_atomic` (Kladde's own); `read_limited` (a document's bytes, refused above 50 MB, errors that say *too large* / *busy* / *gone*) |
 | `large.rs` | The large file viewer backend: index, search, editing, streaming save, hot-exit journal |
+| `mdz.rs` | MDZip archives (`.mdz`): open, images for the page, save, create, paste, unused images, extract; the only user of the `mdzip-core` crate (see "MDZip archives") |
 | `pieces.rs` | The piece table behind large-file editing (pure data structure, no I/O, no encodings) |
 | `recycle.rs` | "Move to Recycle Bin" and Restore: `IFileOperation` with a progress sink that makes a permanent delete impossible; the test folder hook (see "Recycle Bin") |
 | `session.rs` | Data/config folders, session JSON, backups and backup versions, config files, the isolated profile |
@@ -253,6 +254,7 @@ Key mechanisms:
 | `lib/settings-schema.ts`, `lib/settings.svelte.ts` | The `Settings` type, its defaults and the metadata of every setting (plain TypeScript, so unit tests can load it); the reactive store, `loadSettings` (only accepts keys whose type matches the default) and `updateSettingsFile` |
 | `components/SettingsPage.svelte`, `lib/config-files.ts` | The settings page (a tab, loaded on first use); reading and writing the JSON files of the config folder, shared with the shortcut editor |
 | `components/DocumentView.svelte` | The viewer of document tabs (loaded on first use, kept alive while hidden): reads, renders with docx-preview, cleans, shows in a sandboxed `srcdoc` frame with a CSP of its own; the bridges for keys, wheel, theme, focus, scroll, zoom, links, selection, errors (see "Document tabs") |
+| `lib/archive-images.ts`, `lib/note-images.ts` | MDZip archives in the page: images as `blob:` URLs per tab; finding and rewriting the image addresses of a note (both pure, unit-tested) |
 | `lib/documents.ts`, `lib/css-scan.ts`, `lib/document-clean.ts` | The document viewer's logic: extensions, container signatures, error texts, zoom and fit, the frame's policy, sandbox, starting document and event copies (pure, unit-tested); the CSS tokenizer that finds addresses in declaration values (pure, unit-tested); the cleaning of rendered nodes (DOM, tested in the app) |
 | `lib/api.ts` | Typed wrappers of all Tauri commands |
 | `lib/windows.ts` | Which window this page is (`windowLabel`, `isMainWindow`) and `thisWindow`, the handle for events addressed to it |
@@ -664,7 +666,8 @@ text, large, image or document tab inside its folder (`workspace.canRename`: the
   caches SVGs by source and theme, keeps the stale SVG while re-rendering, shows errors inline.
 - Math: own markdown-it rules (`$…$`, `$$…$$`, ```` ```math ````) rendered by KaTeX once its chunk is loaded;
   `$5 and $10` stays text. A re-render is triggered when a lazy dependency finishes loading.
-- SVG files get an image preview; pasting an image into a saved Markdown file writes it to `pasteImageFolder`.
+- SVG files get an image preview; pasting an image into a saved Markdown file writes it to `pasteImageFolder`, into an
+  MDZip archive to `images/` in it.
 
 ### Live Preview
 
@@ -1011,6 +1014,48 @@ nothing is read or loaded at startup.
   offers to open Microsoft's download page; an isolated profile writes the message to stderr instead and exits with
   code 1 (`robustness.test.mjs` points `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` at an empty folder). The installer
   installs WebView2 itself (Tauri's default bootstrapper); Windows 11 ships it.
+
+### MDZip archives (`.mdz`)
+
+An archive is a **text tab** whose `path` is the ZIP file and whose `archiveEntry` names the document in it (issue #46).
+That one field decides everything: such a tab never goes through `readFile` and `writeFile`, whatever its file is
+called (a renamed archive keeps the field), and a tab without it is an ordinary file, also when its name ends in
+`.mdz` ("Open as text"). It is saved with the session and travels in `MovedTab.tab`. As a last line, `write_file` in
+Rust refuses to write text over an existing `.mdz` that is a ZIP.
+
+**Reading.** `openPath` sends `.mdz` to `openArchive` before the large file check. `mdz::open` checks the size of the
+file, reads it once and parses it from the bytes, never from the path: a link that leaves the archive then has nothing to
+resolve to. The rules of the format (names from the central directory as UTF-8, no invalid or double names, no
+encryption, methods 0 and 8, the entry point) are the crate's; `mdz.rs` adds Kladde's limits, which hold against the
+bytes really inflated, and what the crate lets pass. What is refused becomes a notice with "Open as text".
+
+**Images** reach the page as one binary answer per rendering (`mdz_assets`), resolved in Rust, and become `blob:` URLs in
+`ArchiveImages`, one object per tab. The URLs are released when the archive changes and when the tab closes. Drawing is
+synchronous, so an unknown image is drawn empty and `changed` draws again. For a note in an archive the sanitizer hook
+in `markdown.ts` (`confineToArchive`) removes every other attribute that loads something: the page's asset protocol
+can show files of the disk, and the note may come from anywhere. Web images (https) load as in every Markdown file.
+SVG is only shown through `<img>`, where it runs no scripts.
+
+**Writing.** Every write (save, paste, remove unused) goes through `modify` in `mdz.rs`: under a lock per archive it
+reads the archive that is on the disk now, replaces only its own entries (the others are copied as stored, without
+packing them again), reads the result back and compares it with the original (`verify`), looks once more whether the file
+is still the one it read, and swaps it in with `write_safely`. So a kill leaves the old or the new archive, and
+`finish_interrupted_save` finishes the swap at the next start; an error leaves the original.
+
+- **What the tab knows** (`mtime`, `size`) and what another program did: a save passes the states it accepts
+  (`expected`: the known one and one the user chose to replace), and any other makes it fail with `changed`, which asks. A
+  paste does not ask, since it takes nothing away. Each write answers with the state it started from and the one it left
+  (`before`, `after`); the tab follows to `after` only when `before` was the state it knew (`followWrite`), so a change
+  from before the paste is still found by the next check. The page sends the writes of a tab one after the other
+  (`archiveWrite`) so that these answers arrive in order.
+- **Paste:** the image is in the archive on the disk before its link is in the text. A kill in between leaves an unused
+  image, never a link to nothing.
+- **Save As** writes the new file first and changes `path` and `archiveEntry` only when that worked.
+- **An archive that is gone** is not simply written again like a text file: its images are gone with it, so a save asks.
+- **Restore:** unsaved text comes back even if the archive is missing or cannot be read. When the archive no longer has
+  the document, the tab keeps the old name, and a save puts the text beside what is there.
+
+Older versions of Kladde do not know `archiveEntry` and would take the tab for a binary text file.
 
 ## Bundle and size policy
 

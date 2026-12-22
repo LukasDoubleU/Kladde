@@ -124,4 +124,5 @@ see [docs/architecture.md](docs/architecture.md#stack-and-why) for the rest.
 [SIL Open Font License](https://openfontlicense.org); the color palette is
 [Catppuccin](https://github.com/catppuccin/catppuccin) (MIT). The Word viewer uses
 [docx-preview](https://github.com/VolodymyrBaydalka/docxjs) (Apache-2.0) and [JSZip](https://stuk.github.io/jszip/)
-(used under its MIT license).
+(used under its MIT license). MDZip archives are read and written with
+[mdzip-core](https://crates.io/crates/mdzip-core) (Apache-2.0).

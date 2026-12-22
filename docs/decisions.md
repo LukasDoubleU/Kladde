@@ -145,6 +145,22 @@ The default preset contains deliberate choices; presets (Notepad++, VS Code) and
 - **Limits:** 50 MB; above it, encrypted or rights-managed files and damaged ones get a message with **Open in default
   app** and **Open as text** instead of a spinner or a crash.
 
+- **MDZip (`.mdz`) for a note with its images in one file** (issue #46). The format is an ordinary ZIP with Markdown and a
+  small manifest, with a written specification; whoever has no program for it can unzip it. The archive opens as a text
+  tab, not as a tab kind of its own: everything a Markdown tab can do then works without a second implementation.
+- **`mdzip-core` 0.1.0 reads and writes them**, by the authors of the format. It is very young (first version, hardly any
+  downloads), so its source was read in full before it was taken: no unsafe code, no network, no C, checks of sizes and
+  checksums against the real bytes, untouched entries copied as stored. It is pinned to the exact version, and only
+  `mdz.rs` uses it, behind functions and error texts of Kladde's own. The tests there cover every refusal, the limits and
+  what a save must keep, so an upgrade cannot weaken them unnoticed. The way out is to copy the source into the
+  repository (Apache-2.0) or to write the same functions on the `zip` crate. An upgrade means reading the difference.
+- It loses three things that Kladde accepts: comments and extra fields of ZIP entries, and the comment of the archive. It
+  also reads names that are not valid UTF-8 as an old code page and writes them back as UTF-8.
+- **A pasted image is written at once, the text is not.** The other order could leave a saved link to an image that never
+  arrived. An image that is pasted and then undone stays in the archive until "Remove unused images".
+- **Convert leaves the original alone** and does not offer to delete it: two files are a smaller problem than a lost one.
+- **Limits:** 256 MB per archive, 10,000 entries, 1 GB unpacked, 64 MB per image; for a note, not for backups.
+
 ## Privacy and the outside world
 
 - Nothing leaves the machine unless the user turns it on. Grammar checking is off until toggled. Turning it on

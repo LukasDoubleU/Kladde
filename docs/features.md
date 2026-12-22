@@ -88,7 +88,23 @@ Kladde started as a replacement for the part of Notepad++ that its author uses.
   resolve relative to the file.
 - Mermaid diagrams (```` ```mermaid ````) and math with KaTeX (`$inline$`, `$$block$$`, ```` ```math ````), in the
   colors of the current theme. Both load only when a document uses them and work offline.
-- Paste an image from the clipboard and it is saved next to the file (`assets/` by default) and linked.
+- Paste an image from the clipboard and it is saved next to the file (`assets/` by default) and linked. In a new note
+  that has no file yet, Kladde offers to save it as an MDZip archive, which has room for the image.
+- **MDZip archives (`.mdz`)**: one file that holds a Markdown note and its images
+  ([the format](https://github.com/mdzip-project/mdzip-spec) is a ZIP file, so every ZIP program can open it). It opens
+  and edits like a Markdown file, with its images in Live Preview and in the preview; nothing is unpacked to the disk.
+  - A save replaces the note and leaves everything else in the archive as it is, byte for byte. A pasted image goes into
+    the archive at once, under `images/`; its link is part of the text, which you save as usual.
+  - **Convert to MDZip (embed linked images)** in the command palette makes `<name>.mdz` next to a saved Markdown file and
+    opens it. The Markdown file and its images are not changed; images that are missing or on the web stay links.
+  - **Save As** with the extension `.mdz` works from any text tab, and from an archive to a text file (which leaves the
+    images behind, so Kladde asks). **Extract MDZip to folder…** writes everything into a new folder. **Remove unused
+    images from archive…** lists the images that nothing mentions and asks.
+  - An archive that breaks the rules of the format, is encrypted or is too large (above 256 MB, or its note above
+    `largeFileThresholdMB` or 50 MB) is not opened as a note; **Open as text** shows its bytes, read-only. One with a damaged entry
+    may open, but it cannot be saved; Save As gets the text out.
+  - Not part of it: following links between several notes in an archive, a list of its files, and choosing which note to
+    edit (Kladde shows the main one).
 - **Paste Markdown into a new tab** (`Ctrl+N`, `Ctrl+V`) and the tab switches to Markdown by itself: highlighting and the
   preview as `markdownPreview` says (none by default). A notice says so and offers **Keep Plain Text**. Only the first paste into an
   empty untitled tab is looked at, and only text that clearly looks like Markdown (headings with text under them, fenced
