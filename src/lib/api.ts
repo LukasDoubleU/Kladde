@@ -23,6 +23,52 @@ export interface FileStat {
   size: number;
 }
 
+/** The state of a file on disk, to tell whether another program changed it. */
+export interface Seen {
+  mtime: number;
+  size: number;
+}
+
+/** The main document of an MDZip archive (`.mdz`), as `mdzOpen` reads it. */
+export interface MdzOpened extends Seen {
+  /** Its name in the archive. */
+  entry: string;
+  text: string;
+  bom: boolean;
+  eol: Eol;
+  mixedEol: boolean;
+  /** The archive is a collection of documents; only the main one is shown. */
+  project: boolean;
+  /** The images in the archive. */
+  images: string[];
+  /** The number of files besides the document and the manifest. */
+  others: number;
+  warnings: string[];
+}
+
+/** A document as it goes into an archive (always UTF-8). */
+export interface MdzDocument {
+  entry: string;
+  text: string;
+  bom: boolean;
+  eol: Eol;
+}
+
+export interface MdzWritten {
+  /** The archive the write started from: not the one the tab knew when another program was faster. */
+  before: Seen | null;
+  after: Seen;
+  /** The main document of the archive, which can be another one than the one that was written. */
+  entryPoint: string;
+  images: string[];
+}
+
+/** Why an archive command failed (`mdz::Failure`); every `mdz…` call below rejects with this. */
+export interface MdzFailure {
+  kind: "missing" | "changed" | "exists" | "refused" | "io";
+  message: string;
+}
+
 /** Why `readDocument` failed: too large, held by another program for the moment (Word saving), gone, or other. */
 export interface DocumentReadError {
   kind: "tooLarge" | "busy" | "notFound" | "io";
@@ -212,6 +258,27 @@ export const api = {
   writeFile: (path: string, text: string, encoding: string, bom: boolean, eol: Eol) =>
     invoke<number>("write_file", { path, text, encoding, bom, eol }),
   writeBinary: (path: string, base64: string) => invoke<void>("write_binary", { path, base64 }),
+  /** Opens the main document of an `.mdz`, or `entry` if that is still in it; `limit` is the largest document in bytes. */
+  mdzOpen: (path: string, entry: string | null, limit: number) => invoke<MdzOpened>("mdz_open", { path, entry, limit }),
+  /** The images behind the links of a document, in the form that `parseAssets` reads (archive-images.ts). */
+  mdzAssets: (path: string, document: string, links: string[]) => invoke<ArrayBuffer>("mdz_assets", { path, document, links }),
+  /** Saves the document into its archive; everything else in it stays. Refuses a state that is not in `expected` (empty: any). */
+  mdzSave: (path: string, document: MdzDocument, expected: Seen[]) => invoke<MdzWritten>("mdz_save", { path, document, expected }),
+  /** Writes a copy of the archive `path`, with the document replaced, to `target`. */
+  mdzSaveAs: (path: string, target: string, document: MdzDocument) => invoke<MdzWritten>("mdz_save_as", { path, target, document }),
+  /** Creates an archive with images from the disk; without `replace` it never replaces a file. */
+  mdzCreate: (path: string, document: MdzDocument, images: { name: string; file: string }[], replace: boolean) =>
+    invoke<MdzWritten>("mdz_create", { path, document, images, replace }),
+  /** Adds an image to the archive at once and says how the document links to it. */
+  mdzAddImage: (path: string, document: string, name: string, base64: string) =>
+    invoke<MdzWritten & { name: string; link: string }>("mdz_add_image", { path, document, name, base64 }),
+  /** The images that neither the files of the archive nor `texts` mention. */
+  mdzUnusedImages: (path: string, texts: string[]) => invoke<string[]>("mdz_unused_images", { path, texts }),
+  mdzRemoveUnused: (path: string, images: string[], texts: string[]) =>
+    invoke<[MdzWritten, string[]]>("mdz_remove_unused", { path, images, texts }),
+  /** Writes the files of the archive into a new folder inside `folder`. */
+  mdzExtract: (path: string, folder: string) =>
+    invoke<{ folder: string; files: number; skipped: string[] }>("mdz_extract", { path, folder }),
   /**
    * Renames a file inside its folder and returns the new path. Rust refuses a name that is taken (it never
    * replaces anything) and a name Windows does not allow; `largeIds` are the open large files of the path.

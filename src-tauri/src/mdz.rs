@@ -290,7 +290,7 @@ pub fn open(path: &Path, entry: Option<&str>, limit: u64) -> Result<Opened> {
         mtime: state.mtime,
         size: state.size,
         project: archive.mode() == Mode::Project,
-        images: archive.files().filter(|f| image_type(f).is_some()).map(str::to_owned).collect(),
+        images: images_of(&archive),
         others: archive.files().filter(|f| *f != MANIFEST_NAME && *f != entry).count(),
         warnings,
         entry,
@@ -367,6 +367,25 @@ pub struct Written {
     pub after: Seen,
     /// The main document of the archive, which can be another one than the document that was written.
     pub entry_point: String,
+    /// The images in the archive now.
+    pub images: Vec<String>,
+}
+
+/// A new archive that passed `verify`.
+struct New {
+    bytes: Vec<u8>,
+    entry_point: String,
+    images: Vec<String>,
+}
+
+impl New {
+    fn written(self, path: &Path, before: Option<Seen>) -> Written {
+        Written { before, after: after_write(path, &self.bytes), entry_point: self.entry_point, images: self.images }
+    }
+}
+
+fn images_of(archive: &MdzArchive) -> Vec<String> {
+    archive.files().filter(|f| image_type(f).is_some()).map(str::to_owned).collect()
 }
 
 fn application() -> Application {
@@ -422,7 +441,7 @@ fn verify(old: Option<&MdzArchive>, new: &MdzArchive, touched: &[(&str, Option<&
 }
 
 /// Builds a changed archive from `old` and checks it. `touched` is what `change` does, for the check.
-fn changed(old: &MdzArchive, mut change: Update, touched: &[(&str, Option<&[u8]>)]) -> Result<Vec<u8>> {
+fn changed(old: &MdzArchive, mut change: Update, touched: &[(&str, Option<&[u8]>)]) -> Result<New> {
     check_writable(old)?;
     if old.manifest().is_none() {
         // The crate adds the manifest that the spec asks of whoever writes an archive, but knows no application.
@@ -436,18 +455,22 @@ fn changed(old: &MdzArchive, mut change: Update, touched: &[(&str, Option<&[u8]>
         change = change.set("producer", serde_json::Value::Object(producer));
     }
     // The bytes are exactly what they are to be, line endings included.
-    let bytes = old.update(&change.keep_line_endings())?;
+    checked(Some(old), old.update(&change.keep_line_endings())?, touched)
+}
+
+fn checked(old: Option<&MdzArchive>, bytes: Vec<u8>, touched: &[(&str, Option<&[u8]>)]) -> Result<New> {
     if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
         return failure("refused", format!("The archive would be larger than {} MB.", MAX_ARCHIVE_BYTES / MB));
     }
-    verify(Some(old), &parse(bytes.clone())?, touched)?;
-    Ok(bytes)
+    let new = parse(bytes)?;
+    verify(old, &new, touched)?;
+    Ok(New { entry_point: entry_point(&new)?, images: images_of(&new), bytes: new.into_bytes() })
 }
 
 /// Changes the archive at `path`: reads what is on the disk now, lets `change` make the new archive from it and
 /// swaps that in. `expected` are the states the page knows; another one is a change by another program that the user
 /// has not decided about (`changed`). Empty: whatever is there is the base.
-fn modify<T>(path: &Path, expected: &[Seen], change: impl Fn(&MdzArchive) -> Result<(Vec<u8>, T)>) -> Result<(Written, T)> {
+fn modify<T>(path: &Path, expected: &[Seen], change: impl Fn(&MdzArchive) -> Result<(New, T)>) -> Result<(Written, T)> {
     let lock = lock_of(path);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     for _ in 0..3 {
@@ -455,14 +478,13 @@ fn modify<T>(path: &Path, expected: &[Seen], change: impl Fn(&MdzArchive) -> Res
         if !expected.is_empty() && !expected.contains(&before) {
             return failure("changed", "Another program changed the archive.");
         }
-        let (bytes, result) = change(&archive)?;
+        let (new, result) = change(&archive)?;
         // Building it took a moment: when another program wrote meanwhile, start again from its version.
         if seen(path) != Some(before) {
             continue;
         }
-        write(path, &bytes)?;
-        let entry_point = entry_point(&archive)?;
-        return Ok((Written { before: Some(before), after: after_write(path, &bytes), entry_point }, result));
+        write(path, &new.bytes)?;
+        return Ok((new.written(path, Some(before)), result));
     }
     failure("io", "Another program keeps changing the archive.")
 }
@@ -510,8 +532,8 @@ pub fn save_as(source: &Path, target: &Path, document: &Document) -> Result<Writ
     let new = changed(&archive, Update::new().write(&document.entry, &bytes), &[(&document.entry, Some(&bytes))])?;
     let lock = lock_of(target);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
-    write(target, &new)?;
-    Ok(Written { before: None, after: after_write(target, &new), entry_point: entry_point(&archive)? })
+    write(target, &new.bytes)?;
+    Ok(new.written(target, None))
 }
 
 /// An image file that goes into a new archive under `name`.
@@ -544,26 +566,21 @@ pub fn create(path: &Path, document: &Document, images: &[Image], replace: bool)
         ..CreateOptions::default()
     };
     let bytes = create_archive(contents.iter().map(|(name, bytes)| (name, bytes)), &options)?;
-    if bytes.len() as u64 > MAX_ARCHIVE_BYTES {
-        return failure("refused", format!("The archive would be larger than {} MB.", MAX_ARCHIVE_BYTES / MB));
-    }
-    let new = parse(bytes.clone())?;
     let touched: Vec<(&str, Option<&[u8]>)> = contents.iter().map(|(name, bytes)| (name.as_str(), Some(bytes.as_slice()))).collect();
-    verify(None, &new, &touched)?;
-    let entry_point = entry_point(&new)?;
+    let new = checked(None, bytes, &touched)?;
     let lock = lock_of(path);
     let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
     if replace {
-        write(path, &bytes)?;
+        write(path, &new.bytes)?;
     } else {
-        files::write_new(path, &bytes).map_err(|e| {
+        files::write_new(path, &new.bytes).map_err(|e| {
             if e.kind() == std::io::ErrorKind::AlreadyExists {
                 return Failure { kind: "exists", message: "There is already a file with that name.".into() };
             }
             Failure { kind: "io", message: files::describe_write_error(&e, path) }
         })?;
     }
-    Ok(Written { before: None, after: after_write(path, &bytes), entry_point })
+    Ok(new.written(path, None))
 }
 
 #[derive(Debug, Serialize)]

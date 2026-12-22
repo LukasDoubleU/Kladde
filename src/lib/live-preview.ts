@@ -10,15 +10,20 @@ import { syntaxTree } from "@codemirror/language";
 import { type Extension, Facet, type Range, StateEffect } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 import { convertFileSrc } from "@tauri-apps/api/core";
+import type { ArchiveImages } from "./archive-images";
 import { buildLivePreview, type LiveSpec, type Span, type WidgetData } from "./live-preview-core";
 import { localImagePath } from "./links";
 import { blockExtension, blocksField, holdSelection, MathWidget } from "./live-preview-blocks";
 
-/** The folder of the Markdown file (null: untitled), for the relative addresses of images. */
-const baseDir = Facet.define<string | null, string | null>({ combine: (values) => values[0] ?? null });
+/** Where relative addresses of images lead: the folder of the Markdown file (null: untitled) or its archive. */
+type ImageBase = string | ArchiveImages | null;
+const imageBase = Facet.define<ImageBase, ImageBase>({ combine: (values) => values[0] ?? null });
 
 /** Wakes the plugin up without a change: after a mouse button was released, or the folder changed. */
 const refresh = StateEffect.define<null>();
+
+/** Images of the archive have arrived: the view asks for their addresses again. */
+export const imagesArrived = () => refresh.of(null);
 
 // ---------------------------------------------------------------- widgets
 
@@ -96,8 +101,8 @@ const knownSizes = new Map<string, { w: number; h: number }>();
 
 class ImageWidget extends WidgetType {
   constructor(
-    /** What the page loads; null when the address cannot be shown (the alt text takes its place). */
-    readonly url: string | null,
+    /** What the page loads; null when the address cannot be shown (the alt text takes its place), undefined: not yet. */
+    readonly url: string | null | undefined,
     readonly alt: string,
     readonly editing: boolean,
   ) {
@@ -117,6 +122,7 @@ class ImageWidget extends WidgetType {
       wrap.className += " cm-lp-img-broken";
       wrap.textContent = `[${this.alt || "image"}]`;
     };
+    if (this.url === undefined) return wrap;
     if (!this.url) {
       broken();
       return wrap;
@@ -150,14 +156,15 @@ class ImageWidget extends WidgetType {
  * window lets exactly these and `data:` images through) as it is, a local path relative to the file through the asset
  * protocol. Everything else, and a relative path of an untitled tab, has no picture.
  */
-export function imageUrl(src: string, folder: string | null): string | null {
+export function imageUrl(src: string, base: ImageBase): string | null | undefined {
+  if (base && typeof base === "object") return base.url(src);
   if (/^https:\/\//i.test(src) || /^data:image\//i.test(src)) return src;
   if (/^[a-z][a-z0-9+.-]+:/i.test(src) || src.startsWith("//")) return null;
-  const path = localImagePath(src.trim(), folder);
+  const path = localImagePath(src.trim(), base);
   return path ? convertFileSrc(path) : null;
 }
 
-function widgetFor(data: WidgetData, folder: string | null) {
+function widgetFor(data: WidgetData, base: ImageBase) {
   switch (data.type) {
     case "bullet":
       return new BulletWidget(data.depth);
@@ -166,7 +173,7 @@ function widgetFor(data: WidgetData, folder: string | null) {
     case "hr":
       return new RuleWidget();
     case "image":
-      return new ImageWidget(imageUrl(data.src, folder), data.alt, data.editing);
+      return new ImageWidget(imageUrl(data.src, base), data.alt, data.editing);
     case "math":
       return new MathWidget(data.tex, data.display, false);
   }
@@ -182,7 +189,7 @@ function cached(cls: string, make: (cls: string) => Decoration): Decoration {
   return deco;
 }
 
-function toDecorations(specs: readonly LiveSpec[], folder: string | null): DecorationSet {
+function toDecorations(specs: readonly LiveSpec[], base: ImageBase): DecorationSet {
   const ranges: Range<Decoration>[] = [];
   for (const s of specs) {
     switch (s.kind) {
@@ -196,7 +203,7 @@ function toDecorations(specs: readonly LiveSpec[], folder: string | null): Decor
         ranges.push(hideDeco.range(s.from, s.to));
         break;
       case "widget": {
-        const widget = widgetFor(s.widget, folder);
+        const widget = widgetFor(s.widget, base);
         ranges.push(
           (s.from === s.to ? Decoration.widget({ widget, side: 1 }) : Decoration.replace({ widget })).range(s.from, s.to),
         );
@@ -240,7 +247,7 @@ const livePreviewPlugin = ViewPlugin.fromClass(
         editable: !state.readOnly && state.facet(EditorView.editable),
         blocks: state.field(blocksField),
       });
-      return toDecorations(specs, state.facet(baseDir));
+      return toDecorations(specs, state.facet(imageBase));
     }
 
     update(update: ViewUpdate) {
@@ -254,7 +261,7 @@ const livePreviewPlugin = ViewPlugin.fromClass(
         syntaxTree(update.startState) !== syntaxTree(state) ||
         update.startState.field(blocksField) !== state.field(blocksField) ||
         update.startState.readOnly !== state.readOnly ||
-        update.startState.facet(baseDir) !== state.facet(baseDir);
+        update.startState.facet(imageBase) !== state.facet(imageBase);
       if (!rebuild) return;
       if (this.frozen) {
         if (update.selectionSet && !update.docChanged && !update.viewportChanged && !asked) {
@@ -413,13 +420,13 @@ const theme = EditorView.theme({
 });
 
 /**
- * Live Preview for one Markdown tab. `folder` is the folder of the file, for the relative addresses of images (null:
- * an untitled tab). It lives in a compartment (`editor.ts`), so switching it on and off is a reconfiguration, not a
+ * Live Preview for one Markdown tab. `images` is where their relative addresses lead: the folder of the file, the
+ * archive the note is in, or null for an untitled tab. It lives in a compartment (`editor.ts`), so switching it on and off is a reconfiguration, not a
  * change of the document.
  */
-export function livePreview(folder: string | null): Extension {
+export function livePreview(images: ImageBase): Extension {
   return [
-    baseDir.of(folder),
+    imageBase.of(images),
     blockExtension,
     livePreviewPlugin,
     theme,
