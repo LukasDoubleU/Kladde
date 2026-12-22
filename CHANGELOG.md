@@ -2,6 +2,28 @@
 
 All notable changes to Kladde. Versions follow [Semantic Versioning](https://semver.org), commit messages
 [Conventional Commits](https://www.conventionalcommits.org).
+## [0.17.0](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.17.0) – 2026-12-22
+
+### 🚀 Features
+
+- **mdz:** Read and write MDZip archives in Rust ([90e21ba](https://github.com/LukasDoubleU/Kladde/commit/90e21bad261a330f148093ea632c0a09c1d7b21a))
+- **mdz:** Show the images of an archive in both views ([c231264](https://github.com/LukasDoubleU/Kladde/commit/c23126436084921b564392e8692130687932f635))
+- **mdz:** Open, edit and save MDZip archives in a text tab ([cef9adb](https://github.com/LukasDoubleU/Kladde/commit/cef9adb9e110837530296610f4331033f955da52))
+
+### 🐛 Bug fixes
+
+- **mdz:** Show an image again that another program replaced ([ec21295](https://github.com/LukasDoubleU/Kladde/commit/ec21295228a4e6b08ec7cb69431dbc44897efabc))
+- **session:** Try a failed backup or session save again without another edit ([914e269](https://github.com/LukasDoubleU/Kladde/commit/914e26976aef46eee72c4f75c8a5f67d015dcc94))
+- **deps:** Update dependencies and clear the open advisories ([c7c66ca](https://github.com/LukasDoubleU/Kladde/commit/c7c66ca8bc134da195900d2f98f78e80e1bbcaa9))
+
+### 📚 Documentation
+
+- **mdz:** Describe MDZip archives and the choice of mdzip-core ([12f2f1f](https://github.com/LukasDoubleU/Kladde/commit/12f2f1fd84631066a9af8f0bf06f0ef09b4cb647))
+
+### 🧪 Tests
+
+- **mdz:** Cover archives end to end ([b5038e9](https://github.com/LukasDoubleU/Kladde/commit/b5038e9f24fff82dc1b1bd163d30af033badd69d))
+- **windows:** Tell typing that never arrived from a missing backup ([85c03fb](https://github.com/LukasDoubleU/Kladde/commit/85c03fb191349777ab961606d4ef891e5389f87d))
 ## [0.16.1](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.16.1) – 2026-12-15
 
 ### 🐛 Bug fixes
