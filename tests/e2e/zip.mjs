@@ -1,5 +1,7 @@
 // A minimal zip writer (stored entries) for the e2e tests: small archives that look like the LanguageTool and
 // Java downloads, built without a dependency.
+import { inflateRawSync } from "node:zlib";
+
 const TABLE = Array.from({ length: 256 }, (_, n) => {
   let c = n;
   for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
@@ -57,4 +59,32 @@ export function makeZip(entries) {
   end.writeUInt32LE(directory.length, 12);
   end.writeUInt32LE(offset, 16);
   return Buffer.concat([...parts, directory, end]);
+}
+
+/**
+ * The entries of an archive, from its central directory: name → { method, raw (as stored), data }. For looking at what
+ * Kladde wrote, so it trusts the file and throws when something does not fit.
+ */
+export function readZip(buffer) {
+  const end = buffer.lastIndexOf(Buffer.from([0x50, 0x4b, 5, 6]));
+  if (end < 0) throw new Error("not a zip file");
+  const entries = new Map();
+  let at = buffer.readUInt32LE(end + 16);
+  for (let i = buffer.readUInt16LE(end + 10); i > 0; i--) {
+    if (buffer.readUInt32LE(at) !== 0x02014b50) throw new Error("bad central directory");
+    const method = buffer.readUInt16LE(at + 10);
+    const crc = buffer.readUInt32LE(at + 16);
+    const size = buffer.readUInt32LE(at + 20);
+    const nameLength = buffer.readUInt16LE(at + 28);
+    const name = buffer.toString("utf8", at + 46, at + 46 + nameLength);
+    const local = buffer.readUInt32LE(at + 42);
+    const start = local + 30 + buffer.readUInt16LE(local + 26) + buffer.readUInt16LE(local + 28);
+    const raw = buffer.subarray(start, start + size);
+    const data = method === 8 ? inflateRawSync(raw) : raw;
+    if (crc32(data) !== crc) throw new Error(`${name}: wrong checksum`);
+    if (entries.has(name)) throw new Error(`${name} is there twice`);
+    entries.set(name, { method, raw, data });
+    at += 46 + nameLength + buffer.readUInt16LE(at + 30) + buffer.readUInt16LE(at + 32);
+  }
+  return entries;
 }
