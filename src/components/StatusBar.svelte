@@ -37,6 +37,9 @@
       </span>
     {/if}
     <span class="dim">{workspace.cursor.lines.toLocaleString()} {workspace.cursor.lines === 1 ? "line" : "lines"}</span>
+    {#if tab.archiveEntry !== null}
+      <span class="dim" title="The note {tab.archiveEntry} in an archive that also holds its images">MDZip</span>
+    {/if}
     {#if tab.binary}<span class="warn" title="The file contains NUL bytes">binary</span>{:else if tab.lossy}<span class="warn" title="Some bytes are not valid in this encoding">invalid bytes</span>{/if}
     {#if workspace.isReadOnly(tab)}<span class="warn" title="Not a text file: Edit anyway lifts this">read-only</span>{/if}
   {:else if tab?.kind === "large" && tab.largeId === null}

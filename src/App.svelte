@@ -87,7 +87,6 @@
   /** A large tab with its file open; one restored without its file (`journal === "missing"`) has no content to work on. */
   const largeTab = () => workspace.active?.kind === "large" && workspace.active.largeId !== null;
   const compareTab = () => workspace.active?.kind === "compare";
-  const documentTab = () => workspace.active?.kind === "document";
   /** Tabs whose document can be edited and saved. */
   const editableTab = () => textTab() || largeTab();
 
@@ -244,7 +243,26 @@
       id: "document.openAsText",
       label: "Open as text",
       run: () => workspace.openAsText(),
-      enabled: documentTab,
+      enabled: () => workspace.canOpenAsText(),
+    },
+    // Notes with their images in one file (.mdz).
+    {
+      id: "mdz.convert",
+      label: "Convert to MDZip (embed linked images)",
+      run: () => workspace.convertToArchive(),
+      enabled: () => workspace.canConvert(),
+    },
+    {
+      id: "mdz.extract",
+      label: "Extract MDZip to folder…",
+      run: () => workspace.extractArchive(),
+      enabled: () => workspace.isArchive(),
+    },
+    {
+      id: "mdz.removeUnusedImages",
+      label: "Remove unused images from archive…",
+      run: () => workspace.removeUnusedImages(),
+      enabled: () => workspace.isArchive(),
     },
     { id: "compare.with", label: "Compare with…", run: () => workspace.compareWith(), enabled: textTab },
     {
@@ -341,7 +359,7 @@
 
   async function selectEncoding() {
     const t = workspace.active;
-    if (!t) return;
+    if (!t || workspace.refuseEncoding(t)) return;
     const how = await workspace.pick({
       placeholder: "Change encoding",
       items: [
@@ -671,6 +689,7 @@
         <Preview
           html={workspace.previewHtml}
           baseDir={tab.path ? dirname(tab.path) : null}
+          archive={workspace.isArchive(tab)}
           follow={tab.preview === "split"}
           tabId={tab.id}
         />

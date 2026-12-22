@@ -62,6 +62,9 @@
   .detail {
     margin: 0;
     color: var(--fg-dim);
+    /* Lists of names have one per line; a long name must not widen the dialog. */
+    white-space: pre-line;
+    overflow-wrap: anywhere;
   }
   .buttons {
     display: flex;

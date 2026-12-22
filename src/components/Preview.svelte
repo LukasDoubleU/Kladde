@@ -12,7 +12,13 @@
   import { renderDiagrams } from "../lib/mermaid";
   import { workspace } from "../lib/workspace.svelte";
 
-  let { html, baseDir, follow, tabId }: { html: string; baseDir: string | null; follow: boolean; tabId: string } = $props();
+  let {
+    html,
+    baseDir,
+    archive,
+    follow,
+    tabId,
+  }: { html: string; baseDir: string | null; archive: boolean; follow: boolean; tabId: string } = $props();
 
   let pane: HTMLDivElement;
   let article: HTMLElement;
@@ -118,6 +124,7 @@
     e.preventDefault();
     void workspace.openHref(link.getAttribute("href") ?? "", {
       baseDir,
+      archive,
       anchor: (id) => pane.querySelector(`[id="${CSS.escape(id)}"]`)?.scrollIntoView(),
     });
   }

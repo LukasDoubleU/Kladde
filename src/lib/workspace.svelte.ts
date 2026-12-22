@@ -9,7 +9,21 @@ import { EditorView, highlightActiveLine, type ViewUpdate } from "@codemirror/vi
 import { invoke } from "@tauri-apps/api/core";
 import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, type DropHint, type DropTarget, type Eol, type FileContent, type MoveTarget, type OpenPath } from "./api";
+import {
+  api,
+  type DropHint,
+  type DropTarget,
+  type Eol,
+  type FileContent,
+  type MdzDocument,
+  type MdzFailure,
+  type MdzOpened,
+  type MdzWritten,
+  type MoveTarget,
+  type OpenPath,
+  type Seen,
+} from "./api";
+import { ArchiveImages } from "./archive-images";
 import {
   activeLine,
   createEditorState,
@@ -34,11 +48,12 @@ import { localLanguageTool as localLt } from "./languagetool-local.svelte";
 import { isDocumentPath } from "./documents";
 import { allLanguages, detectLanguage, extensionOf, findLanguage, IMAGE_EXTENSIONS, isMarkdown, saveAsName } from "./languages";
 import { linkAtPos, linkExtension } from "./editor-links";
-import { livePreview } from "./live-preview";
+import { imagesArrived, livePreview } from "./live-preview";
 import { tildeStrikethrough } from "./strikethrough";
-import { classifyHref, dirname, headingAnchors, resolvePath } from "./links";
+import { classifyHref, dirname, headingAnchors, localImagePath, resolvePath } from "./links";
 import { looksLikeMarkdown, SNIFF_CHARS } from "./markdown-detect";
 import { renderMarkdown, renderSvg, setLanguageLoadedHandler } from "./markdown";
+import { archiveHref, imageReferences, replaceReferences, uniqueName } from "./note-images";
 import { settings, updateSettingsFile } from "./settings.svelte";
 import { isMainWindow, MAIN_WINDOW, windowLabel } from "./windows";
 
@@ -95,6 +110,12 @@ export interface Tab {
    * that is missing (the tab has no `largeId` then; `retryMissing` opens the file when it is back).
    */
   journal: "restoring" | "conflict" | "missing" | null;
+  /**
+   * A text tab whose `path` is an MDZip archive: the name of the document in it that the tab shows (null: an ordinary
+   * file). The one thing that decides how the tab is read and written: such a tab never goes through `readFile` and
+   * `writeFile`, whatever the name of its file. Saved with the session (a public name).
+   */
+  archiveEntry: string | null;
 }
 
 interface Runtime {
@@ -123,6 +144,8 @@ interface Runtime {
   diskIgnored?: string;
   /** The error of the last automatic reload that failed, shown once (`reload`). */
   reloadError?: string;
+  /** Goes up with every save: a change check that began before one compares with what the save has replaced. */
+  saves?: number;
 }
 
 /** A button on a notice (`showNotice`), e.g. to take back what the app just did on its own. */
@@ -183,6 +206,8 @@ interface SessionTab {
   /** What the file on disk was when the tab was saved: kept for a file that is gone when the session is restored. */
   binary?: boolean;
   lossy?: boolean;
+  /** The document of an MDZip archive that the tab shows (`Tab.archiveEntry`). */
+  archiveEntry?: string;
   preview: PreviewMode;
   /** A LanguageTool language chosen for this tab; absent means the setting (or the front matter). */
   grammarLanguage?: string;
@@ -292,6 +317,33 @@ export const ENCODINGS: PickItem[] = [
   { id: "macintosh", label: "Western (Mac Roman)" },
 ];
 
+const sameState = (a: Seen, b: Seen) => a.mtime === b.mtime && a.size === b.size;
+const stateKey = (s: Seen) => `${s.mtime}:${s.size}`;
+
+/** What an archive command failed with (`MdzFailure`), or any other error in that form. */
+function archiveFailure(e: unknown): MdzFailure {
+  if (e && typeof e === "object" && "kind" in e && "message" in e) return e as MdzFailure;
+  return { kind: "io", message: e instanceof Error ? e.message : String(e) };
+}
+
+/** The document of an archive like the content of a text file. */
+function archiveContent(opened: MdzOpened): FileContent {
+  const { text, bom, eol, mixedEol, mtime, size } = opened;
+  return { text, bom, eol, mixedEol, mtime, size, encoding: "UTF-8", binary: false, lossy: false };
+}
+
+/** A few names for a message, one per line. */
+function nameList(names: readonly string[], shown = 12): string {
+  const lines = names.slice(0, shown).map((n) => `• ${n}`);
+  if (names.length > shown) lines.push(`and ${names.length - shown} more`);
+  return lines.join("\n");
+}
+
+/** The largest image that goes into an archive (`MAX_IMAGE_BYTES` in mdz.rs). */
+const MAX_ARCHIVE_IMAGE = 64 * 1024 * 1024;
+
+const count = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
 export function basename(path: string): string {
   return path.split(/[\\/]/).pop() ?? path;
 }
@@ -379,6 +431,8 @@ class Workspace {
   private grammarModule: typeof import("./grammar") | null = null;
   private grammarKey = "";
   private grammarConsent: Promise<boolean> | null = null;
+  /** The images of the archives that are open, per tab id. */
+  private archiveImages = new Map<string, ArchiveImages>();
   private compareData = new Map<string, { left: CompareSide; right: CompareSide }>();
   private compareHandles = new Map<string, CompareHandleLike>();
   /** Gives the keyboard focus to the viewer of a document tab (registered by `DocumentView`). */
@@ -863,7 +917,7 @@ class Workspace {
   }
 
   private liveViewExtension(tab: Tab) {
-    return this.livePreviewAvailable(tab) && !tab.markdownSource ? livePreview(tab.path ? dirname(tab.path) : null) : [];
+    return this.livePreviewAvailable(tab) && !tab.markdownSource ? livePreview(this.imagesOf(tab) ?? (tab.path ? dirname(tab.path) : null)) : [];
   }
 
   /** Brings Live Preview of a tab in line with its language, mode and folder. */
@@ -1011,6 +1065,7 @@ class Workspace {
       external: null,
       revision: 0,
       journal: null,
+      archiveEntry: null,
       ...fields,
       // After the spread: callers may pass `id: undefined`.
       id: fields.id ?? newId(),
@@ -1046,8 +1101,8 @@ class Workspace {
 
   /**
    * Opens a file in a tab, or activates the tab that already has it. Which kind of tab depends on the file
-   * (an image tab for images, the document viewer for Word documents, the large file viewer above
-   * `largeFileThresholdMB`, otherwise a text tab).
+   * (an image tab for images, the document viewer for Word documents, a text tab with the main document for MDZip
+   * archives, the large file viewer above `largeFileThresholdMB`, otherwise a text tab).
    *
    * `asText` forces the text route for a file whose type would normally send it somewhere else (images,
    * documents), so a viewer can offer "Open as text". It opens a text tab even when a viewer tab already shows
@@ -1056,7 +1111,9 @@ class Workspace {
    */
   async openPath(path: string, options: { asText?: boolean } = {}) {
     const asText = options.asText === true;
-    const existing = this.tabs.find((t) => t.path && samePath(t.path, path) && (!asText || t.kind === "text" || t.kind === "large"));
+    const existing = this.tabs.find(
+      (t) => t.path && samePath(t.path, path) && (!asText || (t.kind === "text" && t.archiveEntry === null) || t.kind === "large"),
+    );
     if (existing) {
       this.activate(existing.id);
       return;
@@ -1073,6 +1130,9 @@ class Workspace {
         this.addTab(this.textTab({ kind: "document", path, title: basename(path), mtime: stat.mtime, size: stat.size }));
       } else if (!asText && IMAGE_EXTENSIONS.has(ext)) {
         this.addTab(this.textTab({ kind: "image", path, title: basename(path), mtime: stat.mtime, size: stat.size }));
+      } else if (!asText && extensionOf(path) === "mdz") {
+        // Before the large file check: only the size of the document in it matters, which Rust looks at.
+        await this.openArchive(path);
       } else if (stat.size > settings.largeFileThresholdMB * 1024 * 1024) {
         await this.openLarge(path);
       } else {
@@ -1302,12 +1362,23 @@ class Workspace {
     for (const path of paths) await this.openPath(path);
   }
 
-  /** Opens the file of a document tab as text, in place of the document (when the viewer cannot show it). */
+  /**
+   * Opens the file of a document tab as text, in place of the document (when the viewer cannot show it). For an MDZip
+   * archive that is the bytes of the ZIP file, read-only like every file that is not text.
+   */
   async openAsText(tab: Tab | undefined = this.active) {
-    if (!tab?.path || tab.kind !== "document") return;
+    if (!tab?.path || !this.canOpenAsText(tab)) return;
+    if (tab.dirty) {
+      this.showNotice("info", `Save or undo your changes to ${tab.title} first.`);
+      return;
+    }
     const { id, path } = tab;
     await this.openPath(path, { asText: true });
-    if (this.tabs.some((t) => t.path === path && t.kind !== "document")) this.removeTab(id);
+    if (this.tabs.some((t) => t.path === path && t.id !== id && !this.canOpenAsText(t))) this.removeTab(id);
+  }
+
+  canOpenAsText(tab: Tab | undefined = this.active): boolean {
+    return tab?.kind === "document" || (tab?.kind === "text" && tab.archiveEntry !== null);
   }
 
   async openWithDialog() {
@@ -1327,6 +1398,8 @@ class Workspace {
     const [tab] = this.tabs.splice(index, 1);
     if (tab.largeId !== null && !options.moved) void api.largeClose(tab.largeId);
     this.runtime.delete(id);
+    this.archiveImages.get(id)?.clear();
+    this.archiveImages.delete(id);
     this.grammarLanguages.delete(id);
     this.largeSeeds.delete(id);
     this.compareData.delete(id);
@@ -1442,6 +1515,11 @@ class Workspace {
     // The same file can be open twice (a document and its text): all of them go.
     const same = this.tabs.filter((t) => t.path && samePath(t.path, path));
     if (same.some((t) => this.isMoving(t.id))) return;
+    if (same.some((t) => this.savingTabs.has(t.id))) {
+      // The save would put the file back.
+      this.showNotice("info", `${title} is being saved. Move it to the Recycle Bin when that is done.`);
+      return;
+    }
     const unsaved = same.find((t) => t.dirty || t.journal);
     this.recycling = true;
     try {
@@ -1501,8 +1579,8 @@ class Workspace {
 
   /** Tabs whose file is being renamed; a save of such a tab waits for the answer, so it never writes the old name again. */
   private renameBusy = new Map<string, Promise<void>>();
-  /** Tabs that are being saved: their file is not renamed meanwhile. */
-  private savingTabs = new Set<string>();
+  /** Tabs that are being saved, with the number of saves under way: their file is not renamed meanwhile. */
+  private savingTabs = new Map<string, number>();
 
   /** Whether the tab's file can be renamed: the same tabs as the Recycle Bin takes (a file that is still there). */
   canRename(tab: Tab | undefined = this.active): boolean {
@@ -1581,6 +1659,9 @@ class Workspace {
         t.title = basename(path);
         if (t.kind === "text") this.followPath(t);
       }
+      if (extensionOf(path) === "mdz" && extensionOf(old) !== "mdz") {
+        this.showNotice("info", `${name} is still the same file, not an MDZip archive. Save As with the extension .mdz makes one.`);
+      }
       this.closedPaths = this.closedPaths.map((p) => (samePath(p, old) ? path : p));
     } finally {
       for (const t of same) this.renameBusy.delete(t.id);
@@ -1593,6 +1674,8 @@ class Workspace {
 
   /** The language (and the folder that Live Preview's relative images start from) after a tab's path changed. */
   private followPath(tab: Tab) {
+    // The document in an archive is Markdown whatever the archive is called.
+    if (tab.archiveEntry !== null) return this.applyLivePreview(tab);
     const detected = detectLanguage(tab.path!, this.textOf(tab).slice(0, 300).split("\n")[0])?.name ?? null;
     if (detected && detected !== tab.language) this.setLanguage(tab, detected);
     // The folder that relative image addresses of Live Preview start from may have changed.
@@ -1642,16 +1725,23 @@ class Workspace {
    */
   private async whileSaving<T>(tab: Tab, save: () => Promise<T>): Promise<T> {
     await this.renameBusy.get(tab.id);
-    this.savingTabs.add(tab.id);
+    const { id } = tab;
+    this.savingTabs.set(id, (this.savingTabs.get(id) ?? 0) + 1);
+    const rt = this.runtime.get(id);
+    if (rt) rt.saves = (rt.saves ?? 0) + 1;
     try {
       return await save();
     } finally {
-      this.savingTabs.delete(tab.id);
+      const others = (this.savingTabs.get(id) ?? 1) - 1;
+      if (others) this.savingTabs.set(id, others);
+      else this.savingTabs.delete(id);
     }
   }
 
   private async writeTextNow(tab: Tab, force: boolean): Promise<boolean> {
     if (!tab.path) return false;
+    // From here on for ordinary files only: the text of a document in an archive is never written to the path itself.
+    if (tab.archiveEntry !== null) return this.writeArchiveNow(tab, force);
     try {
       if (!force && this.unchanged(tab)) {
         // Edits made while the disk was asked are not lost: the tab is not unchanged any more and gets written.
@@ -1701,7 +1791,7 @@ class Workspace {
   private async askOverwrite(tab: Tab, rt: Runtime): Promise<boolean> {
     const stat = await api.statFile(tab.path!);
     const seen = `${stat.mtime}:${stat.size}`;
-    if (!stat.exists || stat.mtime === tab.mtime || seen === rt.diskIgnored) return true;
+    if (!stat.exists || this.sameOnDisk(tab, stat) || seen === rt.diskIgnored) return true;
     if (tab.id !== this.activeId) this.activate(tab.id);
     const choice = await this.ask(
       `${tab.title} was changed by another program.`,
@@ -1761,11 +1851,12 @@ class Workspace {
     }
   }
 
-  async saveAs(tab: Tab | undefined = this.active): Promise<boolean> {
+  /** `asArchive`: the dialog proposes an MDZip archive for an untitled tab. What is written follows the name chosen. */
+  async saveAs(tab: Tab | undefined = this.active, asArchive = false): Promise<boolean> {
     if (!tab || (tab.kind !== "text" && tab.kind !== "large") || this.isMoving(tab.id)) return false;
     // A text tab is written from its decoded text, even when unchanged: ask before the file dialog.
     if (tab.kind === "text" && !(await this.confirmNonTextWrite(tab))) return false;
-    const defaultPath = tab.path ?? saveAsName(tab.title, tab.language);
+    const defaultPath = tab.path ?? (asArchive ? `${tab.title.replace(/\.(?:md|markdown)$/i, "")}.mdz` : saveAsName(tab.title, tab.language));
     const path = await saveDialog({ defaultPath });
     if (!path) return false;
     // Two windows must never write the same file: a tab of this window that has the path is replaced below, one of
@@ -1775,6 +1866,16 @@ class Workspace {
       return false;
     }
     const other = this.tabs.find((t) => t.id !== tab.id && t.path && samePath(t.path, path));
+    const toArchive = extensionOf(path) === "mdz";
+    if (toArchive && (tab.kind === "large" || tab.binary || tab.lossy)) {
+      this.showNotice("error", `${tab.title} cannot be saved as MDZip: ${tab.kind === "large" ? "it is too large" : "it is not text"}.`);
+      return false;
+    }
+    if (tab.archiveEntry !== null || toArchive) {
+      // The archive itself under its own name is a save.
+      if (tab.archiveEntry !== null && samePath(tab.path!, path)) return this.writeText(tab, true);
+      return this.whileSaving(tab, () => this.saveAsArchive(tab, path, toArchive, other));
+    }
     if (tab.kind === "large") {
       if (tab.path && samePath(tab.path, path)) return this.saveLarge(tab);
       const saved = await this.saveLarge(tab, path);
@@ -1819,7 +1920,18 @@ class Workspace {
       return;
     }
     try {
-      const content = await api.readFile(tab.path, encoding);
+      const before = this.stateOf(tab)?.doc;
+      // After a write that is under way (a pasted image), so the tab does not end with what was there before it.
+      const opened =
+        tab.archiveEntry !== null ? await this.archiveWrite(tab, () => api.mdzOpen(tab.path!, tab.archiveEntry, this.archiveLimit)) : null;
+      const content = opened ? archiveContent(opened) : await api.readFile(tab.path, encoding);
+      if (!this.tabs.includes(tab)) return;
+      if (auto && before && !this.stateOf(tab)!.doc.eq(before)) {
+        // Typed while the file was being read: what to do is the user's decision now, not the check's.
+        tab.external = "modified";
+        return;
+      }
+      if (opened) this.archiveReloaded(tab, opened);
       const state = this.stateOf(tab)!;
       const change = minimalChange(state.doc.toString(), content.text);
       const rt = this.runtime.get(tab.id)!;
@@ -1846,13 +1958,14 @@ class Workspace {
       this.renderPreview();
     } catch (e) {
       const rt = this.runtime.get(tab.id);
-      const message = `Could not reload ${tab.title}: ${e}`;
+      const message = `Could not reload ${tab.title}: ${archiveFailure(e).message}`;
       if (!auto || rt?.reloadError !== message) this.showNotice("error", message);
       if (rt) rt.reloadError = message;
     }
   }
 
   async reopenWithEncoding(tab: Tab, encoding: string) {
+    if (this.refuseEncoding(tab)) return;
     if (tab.dirty) {
       const choice = await this.ask(`Reopening ${tab.title} discards your unsaved changes.`, [
         { id: "reopen", label: "Reopen", primary: true },
@@ -1865,7 +1978,7 @@ class Workspace {
 
   /** Changes the encoding the file is saved with. */
   convertEncoding(tab: Tab, encoding: string) {
-    if (this.refuseWhileReadOnly(tab)) return;
+    if (this.refuseEncoding(tab) || this.refuseWhileReadOnly(tab)) return;
     tab.bom = encoding === "UTF-8 BOM" || encoding.startsWith("UTF-16");
     tab.encoding = encoding === "UTF-8 BOM" ? "UTF-8" : encoding;
     this.markMetaDirty(tab);
@@ -1873,8 +1986,19 @@ class Workspace {
 
   setEol(tab: Tab, eol: Eol) {
     if (tab.eol === eol || this.refuseWhileReadOnly(tab)) return;
+    if (tab.archiveEntry !== null && eol === "CR") {
+      this.showNotice("info", "Documents in an MDZip archive have LF or CRLF line endings.");
+      return;
+    }
     tab.eol = eol;
     this.markMetaDirty(tab);
+  }
+
+  /** The format fixes the encoding of a document in an archive: it says so and returns true. */
+  refuseEncoding(tab: Tab): boolean {
+    if (tab.archiveEntry === null) return false;
+    this.showNotice("info", "Documents in an MDZip archive are always UTF-8.");
+    return true;
   }
 
   /** Changing how a read-only tab is saved would be an edit: it says so and returns true. */
@@ -1938,15 +2062,19 @@ class Workspace {
 
   private async checkExternalChangesNow(only?: Tab) {
     // A tab on its way into another window is that window's to check.
-    const tabs = (only ? [only] : this.tabs).filter((t) => t.path && !this.isMoving(t.id));
+    // One that is being saved compares with what the save is about to replace.
+    const tabs = (only ? [only] : this.tabs).filter((t) => t.path && !this.isMoving(t.id) && !this.savingTabs.has(t.id));
     if (!tabs.length) return;
     const paths = tabs.map((t) => t.path!);
+    const saves = tabs.map((t) => this.runtime.get(t.id)?.saves);
     const stats = await api.statFiles(paths);
     tabs.forEach((tab, i) => {
       const stat = stats[i];
       if (!this.tabs.includes(tab)) return;
       // A rename is not a change on disk: the path asked about is the old one while it runs, or was by the time it ended.
       if (this.renameBusy.has(tab.id) || tab.path !== paths[i]) return;
+      // Nor is Kladde's own save, which may have come between the question and the answer.
+      if (this.savingTabs.has(tab.id) || this.runtime.get(tab.id)?.saves !== saves[i]) return;
       if (tab.journal === "missing") {
         // A large tab kept for its journal: open it as soon as its file is back.
         if (stat.exists && stat.isFile) void this.retryMissing(tab, false);
@@ -1970,7 +2098,7 @@ class Workspace {
       } else if (tab.kind === "large") {
         if (stat.mtime !== tab.mtime || stat.size !== tab.size) void this.refreshLarge(tab, stat);
         else if (tab.external === "deleted") tab.external = null;
-      } else if (stat.mtime !== tab.mtime) {
+      } else if (!this.sameOnDisk(tab, stat)) {
         const rt = this.runtime.get(tab.id);
         const seen = `${stat.mtime}:${stat.size}`;
         if (rt) rt.diskSeen = seen;
@@ -1983,6 +2111,14 @@ class Workspace {
         if (tab.kind === "text") this.clearGone(tab);
       }
     });
+  }
+
+  /**
+   * Whether the file is the one the tab knows. The time decides; for an archive the size as well, which every read and
+   * write of it keeps up to date (a text save only returns the time).
+   */
+  private sameOnDisk(tab: Tab, stat: Seen): boolean {
+    return stat.mtime === tab.mtime && (tab.archiveEntry === null || stat.size === tab.size);
   }
 
   keepMine(tab: Tab) {
@@ -2048,14 +2184,14 @@ class Workspace {
   async compareWithDisk(tab: Tab | undefined = this.active) {
     if (!tab || tab.kind !== "text" || !tab.path) return;
     try {
-      const disk = await api.readFile(tab.path, tab.encoding);
+      const disk = tab.archiveEntry !== null ? await api.mdzOpen(tab.path, tab.archiveEntry, this.archiveLimit) : await api.readFile(tab.path, tab.encoding);
       this.openCompare(
         { label: `${tab.title} (on disk)`, text: disk.text },
         { label: tab.title, text: this.textOf(tab) },
         tab.language,
       );
     } catch (e) {
-      this.showNotice("error", `Could not read ${tab.title} from disk: ${e instanceof Error ? e.message : e}`);
+      this.showNotice("error", `Could not read ${tab.title} from disk: ${archiveFailure(e).message}`);
     }
   }
 
@@ -2284,7 +2420,7 @@ class Workspace {
     }
     const text = this.textOf(tab);
     this.previewHtml = isMarkdown(tab.language)
-      ? renderMarkdown(text, tab.path ? dirname(tab.path) : null)
+      ? renderMarkdown(text, tab.path ? dirname(tab.path) : null, this.imagesOf(tab))
       : renderSvg(text);
   }
 
@@ -2303,7 +2439,10 @@ class Workspace {
     };
   }
 
-  /** Pasting an image into a Markdown file saves it next to the file and inserts a link. */
+  /**
+   * Pasting an image into a Markdown file saves it next to the file and inserts a link; in an MDZip archive the image
+   * goes into the archive. An untitled note has neither place, so it is offered to become an archive.
+   */
   private onPaste(event: ClipboardEvent): boolean {
     const tab = this.active;
     if (!tab || !isMarkdown(tab.language)) return false;
@@ -2313,16 +2452,26 @@ class Workspace {
     event.preventDefault();
     // Nothing is inserted into a read-only tab (the link would only be dropped on the floor).
     if (this.view?.state.readOnly) return true;
-    if (!tab.path) {
-      this.showNotice("info", "Save the Markdown file first, so pasted images have a folder to go to.");
+    if (!tab.path || tab.archiveEntry !== null) {
+      void (tab.path ? this.pasteIntoArchive(tab, file) : this.pasteIntoUntitled(tab, file));
       return true;
     }
+    this.pasteNextTo(tab, file);
+    return true;
+  }
+
+  /** The file name of a pasted image. */
+  private pastedName(file: File): string {
     const ext = file.type.split("/")[1]?.replace("jpeg", "jpg").replace("svg+xml", "svg") || "png";
     const stamp = new Date().toISOString().replace(/[-:]/g, "").replace("T", "-").slice(0, 15);
+    return `image-${stamp}.${ext}`;
+  }
+
+  private pasteNextTo(tab: Tab, file: File) {
     const folder = settings.pasteImageFolder.replace(/^[\\/]+|[\\/]+$/g, "");
-    const name = `image-${stamp}.${ext}`;
+    const name = this.pastedName(file);
     const relative = folder ? `${folder}/${name}` : name;
-    const target = resolvePath(dirname(tab.path), relative);
+    const target = resolvePath(dirname(tab.path!), relative);
     const view = this.view!;
     void blobToBase64(file)
       .then((data) => api.writeBinary(target, data))
@@ -2331,7 +2480,476 @@ class Workspace {
         this.renderPreview();
       })
       .catch((e) => this.showNotice("error", `Could not save the pasted image: ${e}`));
+  }
+
+  // ---------------------------------------------------------------- MDZip archives (.mdz)
+  //
+  // A tab with `archiveEntry` is a text tab like any other; only reading and writing differ. Rust re-reads the archive
+  // for every write and replaces nothing but what the write is about (src-tauri/src/mdz.rs). Here is what the tab has
+  // to do with it: one write after the other, and `mtime` and `size` that follow Kladde's own writes but never hide
+  // somebody else's (docs/architecture.md, "MDZip archives").
+
+  /** The largest document opened from an archive: beyond the large-file limit only the viewer works, and not in a ZIP. */
+  private get archiveLimit(): number {
+    return settings.largeFileThresholdMB * 1024 * 1024;
+  }
+
+  /** The images of the archive a tab shows; null for every other tab. */
+  private imagesOf(tab: Tab): ArchiveImages | null {
+    return tab.archiveEntry === null ? null : this.imagesFor(tab.id);
+  }
+
+  private imagesFor(id: string): ArchiveImages {
+    let images = this.archiveImages.get(id);
+    if (!images) {
+      images = new ArchiveImages(
+        async (links) => {
+          await this.renameBusy.get(id);
+          const tab = this.tabs.find((t) => t.id === id);
+          if (!tab?.path || tab.archiveEntry === null) throw new Error("The tab is closed.");
+          return api.mdzAssets(tab.path, tab.archiveEntry, links);
+        },
+        () => {
+          if (this.activeId !== id || !this.view) return;
+          this.renderPreview();
+          this.view.dispatch({ effects: imagesArrived() });
+        },
+      );
+      this.archiveImages.set(id, images);
+    }
+    return images;
+  }
+
+  private async openArchive(path: string) {
+    let opened: MdzOpened;
+    try {
+      opened = await api.mdzOpen(path, null, this.archiveLimit);
+    } catch (e) {
+      this.showNotice("error", `Could not open ${path}: ${archiveFailure(e).message}`, {
+        label: "Open as text",
+        run: () => void this.openPath(path, { asText: true }),
+      });
+      return;
+    }
+    const tab = this.textTab({
+      path,
+      title: basename(path),
+      bom: opened.bom,
+      eol: opened.eol,
+      language: "Markdown",
+      mtime: opened.mtime,
+      size: opened.size,
+      preview: settings.markdownPreview,
+      archiveEntry: opened.entry,
+    });
+    this.imagesFor(tab.id).clear(opened.images);
+    const state = this.newState(opened.text);
+    this.addTab(tab, { state, saved: state.doc, metaDirty: false, scrollTop: 0, version: 0, backedUp: -1 });
+    void this.loadLanguage(tab);
+    const notes = [...opened.warnings];
+    if (opened.project) notes.push(`It is a project with several documents. Kladde shows and edits its main document, ${opened.entry}, and keeps the rest as it is.`);
+    if (opened.mixedEol) notes.push(`It has mixed line endings. Saving your edits writes ${opened.eol} for every line.`);
+    if (notes.length) this.showNotice("info", `${tab.title}: ${notes.join(" ")}`, undefined, 12_000);
+  }
+
+  /** The archive was read again: its images may be other ones, and so may its document when the old one is gone. */
+  private archiveReloaded(tab: Tab, opened: MdzOpened) {
+    if (opened.entry !== tab.archiveEntry) this.showNotice("info", `${tab.title} has no ${tab.archiveEntry} any more. This is its main document, ${opened.entry}.`);
+    tab.archiveEntry = opened.entry;
+    this.imagesFor(tab.id).clear(opened.images);
+    this.applyLivePreview(tab);
+    const rt = this.runtime.get(tab.id);
+    if (rt) rt.diskIgnored = undefined;
+  }
+
+  private archiveWrites = new Map<string, Promise<unknown>>();
+
+  /**
+   * Runs one write of the tab's archive after the ones before it. Rust does them in order anyway, but each answer says
+   * which archive it started from, and that only compares with what the tab knows when the answers come in order too.
+   */
+  private archiveWrite<T>(tab: Tab, write: () => Promise<T>): Promise<T> {
+    const { id } = tab;
+    const run = (this.archiveWrites.get(id) ?? Promise.resolve()).then(write);
+    const settled = run.then(
+      () => {},
+      () => {},
+    );
+    this.archiveWrites.set(id, settled);
+    void settled.then(() => this.archiveWrites.get(id) === settled && this.archiveWrites.delete(id));
+    return run;
+  }
+
+  /**
+   * After a write that did not ask about changes by other programs (a pasted image, removed images). The tab knows the
+   * new archive when the write started from the one it knew. When it did not, somebody changed the archive before, and
+   * what the tab knows stays: the next check finds that change.
+   */
+  private followWrite(tab: Tab, written: MdzWritten) {
+    const rt = this.runtime.get(tab.id);
+    if (!rt || !written.before) return;
+    if (sameState(written.before, tab)) {
+      tab.mtime = written.after.mtime;
+      tab.size = written.after.size;
+    } else if (stateKey(written.before) === rt.diskIgnored) {
+      // "Keep my version" was said about that change, and holds for it with the image on top.
+      rt.diskIgnored = stateKey(written.after);
+    }
+  }
+
+  private documentOf(tab: Tab, doc: Text): MdzDocument {
+    return { entry: tab.archiveEntry!, text: doc.toString(), bom: tab.bom, eol: tab.eol };
+  }
+
+  /** The tab's text is in the archive at its path now. */
+  private archiveSaved(tab: Tab, doc: Text, written: MdzWritten) {
+    const rt = this.runtime.get(tab.id);
+    const state = this.stateOf(tab);
+    if (!rt || !state) return;
+    rt.saved = doc;
+    rt.metaDirty = false;
+    rt.gone = false;
+    rt.diskIgnored = undefined;
+    tab.mtime = written.after.mtime;
+    tab.size = written.after.size;
+    tab.external = null;
+    tab.dirty = !this.isSaved(rt, state.doc);
+    this.imagesFor(tab.id).update(written.images);
+    if (written.entryPoint !== tab.archiveEntry) {
+      this.showNotice("info", `Saved as ${tab.archiveEntry} in ${tab.title}. The main document of the archive is ${written.entryPoint}.`, undefined, 10_000);
+    }
+    this.scheduleSession();
+  }
+
+  /** `writeTextNow` for a document in an archive. */
+  private async writeArchiveNow(tab: Tab, force: boolean): Promise<boolean> {
+    try {
+      if (!force && this.unchanged(tab) && (await api.statFile(tab.path!)).exists && this.unchanged(tab)) return true;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        if (!force && !(await this.confirmOverwrite(tab))) return false;
+        const state = this.stateOf(tab);
+        if (!state) return false;
+        const doc = state.doc;
+        try {
+          const written = await this.archiveWrite(tab, () => {
+            // Read here, after the writes before this one: they may have moved what the tab knows.
+            const ignored = this.runtime.get(tab.id)?.diskIgnored?.split(":").map(Number);
+            const expected = force ? [] : [{ mtime: tab.mtime, size: tab.size }, ...(ignored ? [{ mtime: ignored[0], size: ignored[1] }] : [])];
+            return api.mdzSave(tab.path!, this.documentOf(tab, doc), expected);
+          });
+          this.archiveSaved(tab, doc, written);
+          return true;
+        } catch (e) {
+          const { kind } = archiveFailure(e);
+          if (kind === "missing") return await this.recreateArchive(tab);
+          // Changed between the question and the write: ask again.
+          if (kind !== "changed") throw e;
+        }
+      }
+      throw new Error("Another program keeps changing the archive.");
+    } catch (e) {
+      this.showNotice("error", `Could not save ${tab.title}: ${archiveFailure(e).message} Your text is still in the tab; Save As can store it somewhere else.`, undefined, 15_000);
+      return false;
+    }
+  }
+
+  /** The archive is gone, and its images with it. Saving puts a text file back without a word; here something is lost. */
+  private async recreateArchive(tab: Tab): Promise<boolean> {
+    if (tab.id !== this.activeId) this.activate(tab.id);
+    const choice = await this.ask(
+      `${tab.title} was deleted or moved.`,
+      [
+        { id: "create", label: "Save the text only" },
+        { id: "cancel", label: "Cancel", primary: true },
+      ],
+      "Its images were in the file and are gone with it. Kladde can create the archive again with the text alone. If the file was moved, move it back first.",
+    );
+    const state = this.stateOf(tab);
+    if (choice !== "create" || !state) return false;
+    const doc = state.doc;
+    const written = await this.archiveWrite(tab, () => api.mdzCreate(tab.path!, this.documentOf(tab, doc), [], false));
+    this.imagesFor(tab.id).clear();
+    this.archiveSaved(tab, doc, written);
+    this.applyLivePreview(tab);
+    this.renderPreview();
     return true;
+  }
+
+  /**
+   * Save As from or to an archive under another name. The new file is written first; only then is the tab the tab of
+   * that file. `other`: a tab that has the path, replaced as in every Save As.
+   */
+  private async saveAsArchive(tab: Tab, path: string, toArchive: boolean, other: Tab | undefined): Promise<boolean> {
+    try {
+      const source = tab.archiveEntry !== null ? tab.path! : null;
+      if (source !== null && !toArchive && !(await this.confirmTextOnly(tab, path))) return false;
+      const state = this.stateOf(tab);
+      if (!state) return false;
+      const doc = state.doc;
+      let written: MdzWritten | null = null;
+      let mtime = 0;
+      let left: string[] = [];
+      if (source !== null && toArchive) {
+        try {
+          written = await this.archiveWrite(tab, () => api.mdzSaveAs(source, path, this.documentOf(tab, doc)));
+        } catch (e) {
+          const { kind, message } = archiveFailure(e);
+          if (kind === "io") throw e;
+          // The way out when the archive is gone or cannot be written any more: the text at least.
+          const choice = await this.ask(
+            `The images of ${tab.title} cannot be copied.`,
+            [
+              { id: "text", label: "Save the text only" },
+              { id: "cancel", label: "Cancel", primary: true },
+            ],
+            message,
+          );
+          if (choice !== "text") return false;
+          written = await api.mdzCreate(path, this.documentOf(tab, doc), [], true);
+        }
+      } else if (toArchive) {
+        const packed = await this.packImages(tab, doc.toString(), true);
+        left = packed.left;
+        written = await api.mdzCreate(path, { entry: "index.md", text: doc.toString(), bom: false, eol: "LF" }, packed.images, true);
+      } else {
+        mtime = await api.writeFile(path, doc.toString(), tab.encoding, tab.bom, tab.eol);
+      }
+      if (other) this.removeTab(other.id);
+      tab.path = path;
+      tab.title = basename(path);
+      if (written) {
+        if (source === null) Object.assign(tab, { archiveEntry: "index.md", encoding: "UTF-8", bom: false, eol: "LF", unlocked: false });
+        this.imagesFor(tab.id).clear(written.images);
+        this.archiveSaved(tab, doc, written);
+        if (!isMarkdown(tab.language)) this.setLanguage(tab, "Markdown");
+      } else {
+        const rt = this.runtime.get(tab.id)!;
+        this.archiveImages.get(tab.id)?.clear();
+        this.archiveImages.delete(tab.id);
+        rt.saved = doc;
+        rt.metaDirty = false;
+        rt.gone = false;
+        rt.diskIgnored = undefined;
+        Object.assign(tab, { archiveEntry: null, mtime, external: null });
+        tab.dirty = !this.isSaved(rt, this.stateOf(tab)!.doc);
+        this.scheduleSession();
+      }
+      this.followPath(tab);
+      this.renderPreview();
+      if (left.length) this.showNotice("info", `Saved ${tab.title}. Not in the archive, because they are missing or not in the folder of the note: ${left.join(", ")}`, undefined, 12_000);
+      return true;
+    } catch (e) {
+      this.showNotice("error", `Could not save ${basename(path)}: ${archiveFailure(e).message}`);
+      return false;
+    }
+  }
+
+  /** Out of an archive into a text file: the images stay behind, which must not come as a surprise. */
+  private async confirmTextOnly(tab: Tab, path: string): Promise<boolean> {
+    const others = await api.mdzOpen(tab.path!, tab.archiveEntry, this.archiveLimit).then(
+      (o) => o.others,
+      () => 1,
+    );
+    if (!others) return true;
+    const choice = await this.ask(
+      `Save only the text to ${basename(path)}?`,
+      [
+        { id: "text", label: "Save the text only" },
+        { id: "extract", label: "Extract to folder instead…" },
+        { id: "cancel", label: "Cancel", primary: true },
+      ],
+      `The images and other files stay in ${tab.title}, so the text will not show them. Extracting writes everything into a folder.`,
+    );
+    if (choice === "extract") void this.extractArchive(tab);
+    return choice === "text";
+  }
+
+  /**
+   * The local images that a note refers to, for a new archive. `inPlace` keeps the addresses as they are, so the text
+   * need not change (Save As): that works for images in the folder of the note or below. Otherwise every image goes to
+   * `images/` and `text` gets the new addresses (the convert command). `left`: addresses that stay as they are,
+   * because the file is missing, too large, or (`inPlace`) somewhere else. The files are only read.
+   */
+  private async packImages(tab: Tab, text: string, inPlace: boolean): Promise<{ text: string; images: { name: string; file: string }[]; left: string[] }> {
+    const { markdownLanguage } = await import("@codemirror/lang-markdown");
+    const folder = tab.path ? dirname(tab.path) : null;
+    const isImage = (path: string) => IMAGE_EXTENSIONS.has(extensionOf(path)) || extensionOf(path) === "svg";
+    const left = new Set<string>();
+    const local: { from: number; to: number; src: string; file: string }[] = [];
+    for (const ref of imageReferences(text, markdownLanguage.parser.parse(text))) {
+      // Not a path: an address with a scheme (but a drive letter is one), an anchor, or a share, which would be asked for.
+      if (!ref.src || /^(?:[a-z][a-z0-9+.-]+:|#|\/\/|\\\\)/i.test(ref.src)) continue;
+      const file = localImagePath(ref.src, folder);
+      if (file && isImage(file)) local.push({ ...ref, file });
+      else if (ref.shown) left.add(ref.src);
+    }
+    const files = [...new Map(local.map((l) => [l.file.toLowerCase(), l.file])).values()];
+    const stats = files.length ? await api.statFiles(files) : [];
+    const there = new Set(files.filter((_, i) => stats[i].exists && stats[i].isFile && stats[i].size > 0 && stats[i].size <= MAX_ARCHIVE_IMAGE).map((f) => f.toLowerCase()));
+    const names = new Map<string, string>();
+    const taken = new Set<string>(["index.md", "manifest.json"]);
+    const images: { name: string; file: string }[] = [];
+    const changes: { from: number; to: number; href: string }[] = [];
+    for (const { from, to, src, file } of local) {
+      const key = file.toLowerCase();
+      let name = names.get(key);
+      if (inPlace) {
+        const inside = folder && key.startsWith(`${folder.toLowerCase()}\\`) && !/^[a-z]:/i.test(src);
+        const own = inside ? file.slice(folder.length + 1).replace(/\\/g, "/") : null;
+        // The same file under two spellings: names in an archive are case-sensitive, so only the first one works.
+        if (!there.has(key) || !own || (name !== undefined && name !== own)) {
+          left.add(src);
+          continue;
+        }
+        if (name === undefined) images.push({ name: own, file });
+        names.set(key, own);
+        continue;
+      }
+      if (!there.has(key)) {
+        left.add(src);
+        continue;
+      }
+      if (name === undefined) {
+        name = uniqueName("images", basename(file), taken);
+        names.set(key, name);
+        images.push({ name, file });
+      }
+      changes.push({ from, to, href: archiveHref(name) });
+    }
+    return { text: replaceReferences(text, changes), images, left: [...left] };
+  }
+
+  /** "Convert to MDZip": the note with its local images as `<name>.mdz` next to it. The note and the images are only read. */
+  async convertToArchive(tab: Tab | undefined = this.active) {
+    if (!tab?.path || !this.canConvert(tab)) {
+      this.showNotice("info", "Only a saved Markdown file can be converted to MDZip.");
+      return;
+    }
+    const target = `${tab.path.replace(/\.[^.\\/]+$/, "")}.mdz`;
+    const unsaved = tab.dirty;
+    try {
+      const packed = await this.packImages(tab, this.textOf(tab), false);
+      await api.mdzCreate(target, { entry: "index.md", text: packed.text, bom: false, eol: "LF" }, packed.images, false);
+      await this.openPath(target);
+      const parts = [`Created ${basename(target)} with ${count(packed.images.length, "image")}. ${tab.title} and its images were not changed.`];
+      if (unsaved) parts.push("The archive has your unsaved changes.");
+      if (packed.left.length) parts.push(`Not found, so these links stayed as they are: ${packed.left.join(", ")}`);
+      this.showNotice("info", parts.join(" "), undefined, 12_000);
+    } catch (e) {
+      const { kind, message } = archiveFailure(e);
+      const why = kind === "exists" ? `${basename(target)} already exists. Rename or move it first.` : message;
+      this.showNotice("error", `Could not convert ${tab.title}: ${why} Nothing was changed.`);
+    }
+  }
+
+  canConvert(tab: Tab | undefined = this.active): boolean {
+    return tab?.kind === "text" && !!tab.path && tab.archiveEntry === null && isMarkdown(tab.language) && !tab.binary && !tab.lossy && extensionOf(tab.path) !== "mdz";
+  }
+
+  isArchive(tab: Tab | undefined = this.active): boolean {
+    return tab?.kind === "text" && tab.archiveEntry !== null;
+  }
+
+  /** "Extract MDZip to folder": into a new folder inside the one the user picks, so nothing can be overwritten. */
+  async extractArchive(tab: Tab | undefined = this.active) {
+    if (!tab?.path || !this.isArchive(tab)) return;
+    const folder = await openDialog({ directory: true, multiple: false, defaultPath: dirname(tab.path) });
+    if (typeof folder !== "string") return;
+    try {
+      const done = await api.mdzExtract(tab.path, folder);
+      const parts = [`Extracted ${count(done.files, "file")} to ${done.folder}.`];
+      if (tab.dirty) parts.push("Your unsaved changes are not in them.");
+      if (done.skipped.length) parts.push(`Symbolic links were left out: ${done.skipped.join(", ")}`);
+      this.showNotice("info", parts.join(" "), undefined, 12_000);
+    } catch (e) {
+      this.showNotice("error", `Could not extract ${tab.title}: ${archiveFailure(e).message}`, undefined, 15_000);
+    }
+  }
+
+  /** "Remove unused images from archive": lists what no text in the archive and no unsaved text mentions, and asks. */
+  async removeUnusedImages(tab: Tab | undefined = this.active) {
+    if (!tab?.path || !this.isArchive(tab)) return;
+    try {
+      const unused = await api.mdzUnusedImages(tab.path, [this.textOf(tab)]);
+      if (!unused.length) {
+        this.showNotice("info", `All images in ${tab.title} are in use.`);
+        return;
+      }
+      const choice = await this.ask(
+        `Remove ${count(unused.length, "unused image")} from ${tab.title}?`,
+        [
+          { id: "remove", label: "Remove" },
+          { id: "cancel", label: "Cancel", primary: true },
+        ],
+        `No document in the archive mentions ${unused.length === 1 ? "it" : "them"}. The archive is changed at once, and Undo does not bring images back.\n\n${nameList(unused)}`,
+      );
+      if (choice !== "remove" || !this.tabs.includes(tab)) return;
+      const removed = await this.whileSaving(tab, () =>
+        this.archiveWrite(tab, async () => {
+          const [written, names] = await api.mdzRemoveUnused(tab.path!, unused, [this.textOf(tab)]);
+          this.followWrite(tab, written);
+          this.imagesFor(tab.id).clear(written.images);
+          return names;
+        }),
+      );
+      this.applyLivePreview(tab);
+      this.renderPreview();
+      this.showNotice("info", `Removed ${count(removed.length, "image")} from ${tab.title}.`);
+    } catch (e) {
+      this.showNotice("error", `Could not remove images from ${tab.title}: ${archiveFailure(e).message}`);
+    }
+  }
+
+  /** Puts text at the cursor of a tab, whether it is shown or not. */
+  private insertText(tab: Tab, text: string) {
+    if (tab.id === this.activeId && this.view) {
+      this.view.dispatch(this.view.state.replaceSelection(text), { userEvent: "input" });
+      this.renderPreview();
+      return;
+    }
+    const rt = this.runtime.get(tab.id);
+    if (!rt?.state) return;
+    rt.state = rt.state.update(rt.state.replaceSelection(text), { userEvent: "input" }).state;
+    rt.version++;
+    tab.dirty = rt.metaDirty || !!rt.gone || !this.isSaved(rt, rt.state.doc);
+    this.scheduleSession();
+  }
+
+  /**
+   * The image goes into the archive on the disk first, and only then its link into the text (which stays unsaved): a
+   * link never leads to an image that is not there. When the tab went away meanwhile, the image stays unused.
+   */
+  private async pasteIntoArchive(tab: Tab, file: File) {
+    try {
+      const data = await blobToBase64(file);
+      const link = await this.whileSaving(tab, () =>
+        this.archiveWrite(tab, async () => {
+          const added = await api.mdzAddImage(tab.path!, tab.archiveEntry!, this.pastedName(file), data);
+          this.followWrite(tab, added);
+          this.imagesFor(tab.id).update(added.images);
+          return added.link;
+        }),
+      );
+      if (this.tabs.includes(tab) && !this.isMoving(tab.id)) this.insertText(tab, `![](${link})`);
+    } catch (e) {
+      const { kind, message } = archiveFailure(e);
+      this.showNotice("error", `Could not save the pasted image: ${kind === "missing" ? `${tab.title} was deleted or moved.` : message}`);
+    }
+  }
+
+  private async pasteIntoUntitled(tab: Tab, file: File) {
+    const choice = await this.ask(
+      "Save the note as MDZip to paste an image?",
+      [
+        { id: "save", label: "Save as MDZip…", primary: true },
+        { id: "cancel", label: "Cancel" },
+      ],
+      "A pasted image needs a file to go to. An MDZip file (.mdz) holds the note and its images together. To keep images in a folder next to the note instead, save it as .md first and paste again.",
+    );
+    if (choice !== "save" || !this.tabs.includes(tab) || !(await this.saveAs(tab, true))) return;
+    if (tab.archiveEntry !== null) await this.pasteIntoArchive(tab, file);
+    // The user chose another kind of file in the dialog.
+    else if (tab.id === this.activeId) this.pasteNextTo(tab, file);
   }
 
   // ---------------------------------------------------------------- links
@@ -2339,9 +2957,10 @@ class Workspace {
   /**
    * Opens the target of a link: the one place that decides what a link in the editor or the preview does.
    * `baseDir` is the folder of the document the link is in (null: untitled, so relative paths lead nowhere) and
-   * `anchor` brings a heading of that document into view. Unsupported targets do nothing (see `classifyHref`).
+   * `anchor` brings a heading of that document into view. `archive`: the document is in an MDZip archive, whose links
+   * do not lead to files next to it. Unsupported targets do nothing (see `classifyHref`).
    */
-  async openHref(href: string, from: { baseDir: string | null; anchor: (id: string) => void }) {
+  async openHref(href: string, from: { baseDir: string | null; archive?: boolean; anchor: (id: string) => void }) {
     const target = classifyHref(href);
     if (!target) return;
     if (target.kind === "anchor") {
@@ -2353,6 +2972,8 @@ class Workspace {
       } catch (e) {
         this.showNotice("error", `Could not open ${target.url}: ${e instanceof Error ? e.message : e}`);
       }
+    } else if (from.archive) {
+      this.showNotice("info", "Kladde does not follow links to other files from inside an MDZip archive.");
     } else if (from.baseDir || /^[a-zA-Z]:[\\/]/.test(target.path)) {
       await this.openPath(resolvePath(from.baseDir ?? "", target.path));
     }
@@ -2360,7 +2981,8 @@ class Workspace {
 
   private openLinkOfEditor(href: string) {
     const path = this.active?.path;
-    void this.openHref(href, { baseDir: path ? dirname(path) : null, anchor: (id) => this.gotoHeading(id) });
+    const archive = !!this.active && this.active.archiveEntry !== null;
+    void this.openHref(href, { baseDir: path ? dirname(path) : null, archive, anchor: (id) => this.gotoHeading(id) });
   }
 
   /** The "Open link at cursor" command. */
@@ -2613,6 +3235,7 @@ class Workspace {
           markdownSource: s.tab.markdownSource || undefined,
           binary: s.tab.binary || undefined,
           lossy: s.tab.lossy || undefined,
+          archiveEntry: s.tab.archiveEntry ?? undefined,
           preview: s.tab.preview,
           grammarLanguage: this.grammarLanguages.get(s.tab.id),
           hasBackup: hasBackup(s),
@@ -2876,8 +3499,8 @@ class Workspace {
     try {
       // A journal that is still being applied is this window's until that is done.
       const patience = Date.now() + 30_000;
-      while (tabs.some((t) => t.journal === "restoring")) {
-        if (Date.now() > patience) return stay("unsaved changes of the last session are still being restored.");
+      while (tabs.some((t) => t.journal === "restoring" || this.savingTabs.has(t.id))) {
+        if (Date.now() > patience) return stay("it is still being saved, or unsaved changes of the last session are being restored.");
         await sleep(50);
       }
       // Everything unsaved is on disk under the tabs' ids before another window is told about them.
@@ -3127,7 +3750,31 @@ class Workspace {
     // reached the disk), an untitled tab has nothing to show. Neither is an error.
     const backup = saved.hasBackup ? await api.backupRead(saved.id) : null;
     let disk: FileContent | null = null;
-    if (saved.path && (await api.statFile(saved.path)).exists) {
+    let archiveEntry = saved.path ? (saved.archiveEntry ?? null) : null;
+    let unreadable = false;
+    if (saved.path && archiveEntry !== null) {
+      try {
+        const opened = await api.mdzOpen(saved.path, archiveEntry, this.archiveLimit);
+        if (backup === null || opened.entry === archiveEntry) {
+          disk = archiveContent(opened);
+          archiveEntry = opened.entry;
+        } else {
+          // The archive has another document now. The unsaved text belongs to the old one and must never replace it:
+          // the tab keeps its name, and a save puts it beside what is there.
+          disk = { ...archiveContent(opened), text: "" };
+        }
+        this.imagesFor(saved.id).clear(opened.images);
+      } catch (e) {
+        const { kind, message } = archiveFailure(e);
+        if (kind !== "missing") {
+          unreadable = true;
+          this.showNotice(
+            "error",
+            `Could not open ${saved.path}: ${message}${backup === null ? "" : " Your unsaved text is still in the tab; use Save As to keep it."}`,
+          );
+        }
+      }
+    } else if (saved.path && (await api.statFile(saved.path)).exists) {
       disk = await api.readFile(saved.path, backup !== null ? saved.encoding : undefined);
     }
     const text = backup ?? disk?.text;
@@ -3135,6 +3782,7 @@ class Workspace {
 
     const tab = disk ? this.createText(saved.path!, disk, saved.id) : this.textTab({ id: saved.id, title: saved.title });
     if (saved.path && !disk) Object.assign(tab, { path: saved.path, binary: saved.binary ?? false, lossy: saved.lossy ?? false });
+    tab.archiveEntry = archiveEntry;
     tab.language = saved.language;
     tab.languageChosen = saved.languageChosen ?? false;
     tab.markdownSource = saved.markdownSource ?? false;
@@ -3154,7 +3802,7 @@ class Workspace {
       rt.backedUp = rt.version;
     }
     if (saved.path && !disk) {
-      tab.external = "deleted";
+      tab.external = unreadable ? null : "deleted";
       tab.dirty = true;
       rt.metaDirty = true;
     }
