@@ -473,10 +473,13 @@ test("every window comes back with its tabs and unsaved text after closing Kladd
     await focusEditor(app);
     await app.key("Ctrl+End");
     await app.type(" and more");
+    // Typing that never arrived is not a missing backup: say which of the two it was.
+    await until(async () => (await app.state()).text.trim() === "text of the main window and more", "the text typed in the main window");
     second = await app.window("w-1");
     await focusEditor(second);
     await second.key("Ctrl+End");
     await second.type(" and more");
+    await until(async () => (await second.state()).text.trim() === "untitled in the second window and more", "the text typed in the second window");
     const backupsHave = (text) => backupFiles(profile).some((n) => /^[^.]+\.txt$/.test(n) && readFileSync(join(profile, "data", "backup", n), "utf8").includes(text));
     await until(() => backupsHave("text of the main window and more") && backupsHave("untitled in the second window and more"), "the backups of both windows");
     await app.kill();
