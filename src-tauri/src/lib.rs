@@ -4,6 +4,7 @@ mod languagetool;
 mod large;
 mod lt_install;
 mod lt_server;
+mod mdz;
 mod navigation;
 mod pieces;
 mod recycle;
@@ -153,7 +154,79 @@ async fn read_document(path: String) -> Result<tauri::ipc::Response, files::Docu
 
 #[tauri::command]
 async fn write_file(path: String, text: String, encoding: String, bom: bool, eol: String) -> Result<u64, String> {
-    blocking(move || files::write(&files::fs_path(Path::new(&path)), &text, &encoding, bom, &eol)).await?
+    blocking(move || {
+        let path = files::fs_path(Path::new(&path));
+        if mdz::is_archive(&path) {
+            return Err("This is an MDZip archive. Kladde does not write plain text over it.".into());
+        }
+        files::write(&path, &text, &encoding, bom, &eol)
+    })
+    .await?
+}
+
+/// Runs an archive command (mdz.rs) on the blocking pool with the paths in the form for the file system.
+async fn archive<T: Send + 'static>(
+    path: String,
+    f: impl FnOnce(&Path) -> Result<T, mdz::Failure> + Send + 'static,
+) -> Result<T, mdz::Failure> {
+    blocking(move || f(&files::fs_path(Path::new(&path)))).await.map_err(|message| mdz::Failure { kind: "io", message })?
+}
+
+/// Opens the main document of an `.mdz`. `entry`: rather that document, if it is still there. `limit`: the large-file
+/// limit of the settings in bytes.
+#[tauri::command]
+async fn mdz_open(path: String, entry: Option<String>, limit: u64) -> Result<mdz::Opened, mdz::Failure> {
+    archive(path, move |path| mdz::open(path, entry.as_deref(), limit)).await
+}
+
+/// The images behind links of a document in an `.mdz`, as one binary answer (see `mdz::assets`).
+#[tauri::command]
+async fn mdz_assets(path: String, document: String, links: Vec<String>) -> Result<tauri::ipc::Response, mdz::Failure> {
+    archive(path, move |path| mdz::assets(path, &document, &links)).await.map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+async fn mdz_save(path: String, document: mdz::Document, expected: Vec<mdz::Seen>) -> Result<mdz::Written, mdz::Failure> {
+    archive(path, move |path| mdz::save(path, &document, &expected)).await
+}
+
+#[tauri::command]
+async fn mdz_save_as(path: String, target: String, document: mdz::Document) -> Result<mdz::Written, mdz::Failure> {
+    archive(path, move |path| mdz::save_as(path, &files::fs_path(Path::new(&target)), &document)).await
+}
+
+#[tauri::command]
+async fn mdz_create(path: String, document: mdz::Document, images: Vec<mdz::Image>, replace: bool) -> Result<mdz::Written, mdz::Failure> {
+    archive(path, move |path| mdz::create(path, &document, &images, replace)).await
+}
+
+/// Adds a pasted image to an `.mdz` at once.
+#[tauri::command]
+async fn mdz_add_image(path: String, document: String, name: String, base64: String) -> Result<mdz::Added, mdz::Failure> {
+    use base64::Engine;
+    archive(path, move |path| {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(base64)
+            .map_err(|e| mdz::Failure { kind: "io", message: e.to_string() })?;
+        mdz::add_image(path, &document, &name, &bytes)
+    })
+    .await
+}
+
+/// The images of an `.mdz` that neither its files nor `texts` (what the editor holds) mention.
+#[tauri::command]
+async fn mdz_unused_images(path: String, texts: Vec<String>) -> Result<Vec<String>, mdz::Failure> {
+    archive(path, move |path| mdz::unused_images(path, &texts)).await
+}
+
+#[tauri::command]
+async fn mdz_remove_unused(path: String, images: Vec<String>, texts: Vec<String>) -> Result<(mdz::Written, Vec<String>), mdz::Failure> {
+    archive(path, move |path| mdz::remove_unused(path, &images, &texts)).await
+}
+
+#[tauri::command]
+async fn mdz_extract(path: String, folder: String) -> Result<mdz::Extracted, mdz::Failure> {
+    archive(path, move |path| mdz::extract(path, &files::fs_path(Path::new(&folder)))).await
 }
 
 /// Renames a tab's file inside its own folder and returns the new path as the page writes paths. Never replaces
@@ -904,6 +977,15 @@ pub fn run() {
             read_file,
             write_file,
             write_binary,
+            mdz_open,
+            mdz_assets,
+            mdz_save,
+            mdz_save_as,
+            mdz_create,
+            mdz_add_image,
+            mdz_unused_images,
+            mdz_remove_unused,
+            mdz_extract,
             rename_file,
             recycle_file,
             recycle_restore,

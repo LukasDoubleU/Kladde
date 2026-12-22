@@ -24,7 +24,7 @@ const APP_DESCRIPTION: &str = "A lightweight text editor with first-class Markdo
 const MENU_LABEL: &str = "Edit with Kladde";
 
 /// Bumped whenever the extension list below changes, so an installed version re-registers itself quietly.
-const LIST_VERSION: u32 = 1;
+const LIST_VERSION: u32 = 2;
 
 /// The file types Kladde offers to open, in groups the user can opt into.
 pub struct Group {
@@ -36,7 +36,7 @@ pub struct Group {
 pub const GROUPS: &[Group] = &[
     Group { id: "text", label: "Plain text", extensions: &["txt", "text"] },
     Group { id: "logs", label: "Log files", extensions: &["log"] },
-    Group { id: "markdown", label: "Markdown", extensions: &["md", "markdown", "mdown", "mkd"] },
+    Group { id: "markdown", label: "Markdown", extensions: &["md", "markdown", "mdown", "mkd", "mdz"] },
     Group {
         id: "data",
         label: "Config and data files",

@@ -194,7 +194,7 @@ pub fn detect_eol(text: &str) -> &'static str {
 }
 
 /// The dominant line ending of the start of `text` and whether there is more than one kind.
-fn eol_counts(text: &str) -> (&'static str, bool) {
+pub fn eol_counts(text: &str) -> (&'static str, bool) {
     let sample = &text.as_bytes()[..text.len().min(SNIFF_LEN)];
     let (mut crlf, mut lf, mut cr) = (0usize, 0usize, 0usize);
     let mut i = 0;
@@ -558,6 +558,24 @@ fn write_safely_with(path: &Path, bytes: &[u8], free: Option<u64>) -> std::io::R
         return write_in_place(&target, bytes, free);
     }
     Ok(())
+}
+
+/// Writes a file that must not exist yet, complete or not at all: the temporary file gets its name in one step that
+/// fails (`AlreadyExists`) when something has that name by then.
+pub fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if path.exists() {
+        return Err(std::io::ErrorKind::AlreadyExists.into());
+    }
+    let Some(tmp) = sibling(path, SAVE_SUFFIX) else {
+        return Err(std::io::ErrorKind::InvalidInput.into());
+    };
+    let written = fs::File::create(&tmp)
+        .and_then(|mut file| write_limited(&mut file, bytes, test_free_space()).and_then(|()| file.sync_all()))
+        .and_then(|()| move_no_replace(&tmp, path));
+    if written.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// Fails like the save would when `target` may not be written: no permission (ACL or read-only attribute,
