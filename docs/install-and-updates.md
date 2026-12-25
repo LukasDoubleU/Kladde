@@ -23,6 +23,21 @@ nothing but the request itself (GitHub sees your IP address, as with any downloa
 so a tampered download is rejected. Set `checkForUpdates` to `false` in the settings to turn the automatic
 check off (the command keeps working). Versions before the one that introduced updates must be updated by hand once.
 
+## Saving to Documents is blocked
+
+If Kladde can open files in Documents, Pictures or on the Desktop but not save there, the ransomware protection of
+Windows (Controlled folder access) is probably on. It stops programs that Microsoft does not know as trusted, and
+Kladde is not code-signed yet. Saving then fails with "access denied" (os error 5), and the **Save as** dialog of
+Windows claims "File not found" for a new file. Kladde cannot change this itself; to allow it:
+
+1. Open **Windows Security** > **Virus & threat protection** > **Manage ransomware protection**.
+2. Choose **Allow an app through Controlled folder access** > **Add an allowed app** > **Recently blocked apps** and
+   pick Kladde (or browse to its exe). This needs admin rights.
+3. Restart Kladde. Unsaved text comes back.
+
+The permission belongs to the location of the exe, so a portable exe that moves must be allowed again. On managed
+computers the administrator may have to do this.
+
 ## Default editor and Explorer
 
 Windows does not let apps make themselves the default; you choose that in its settings. So Kladde registers
