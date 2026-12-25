@@ -2,6 +2,11 @@
 
 All notable changes to Kladde. Versions follow [Semantic Versioning](https://semver.org), commit messages
 [Conventional Commits](https://www.conventionalcommits.org).
+## [0.17.1](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.17.1) – 2026-12-25
+
+### 🐛 Bug fixes
+
+- **files:** Name Controlled folder access when a save is denied ([e9ff2bc](https://github.com/LukasDoubleU/Kladde/commit/e9ff2bc306415c2f264dfb68f1fb4e766ff501c6))
 ## [0.17.0](https://github.com/LukasDoubleU/Kladde/releases/tag/v0.17.0) – 2026-12-22
 
 ### 🚀 Features
