@@ -373,9 +373,7 @@ pub fn describe_write_error(e: &std::io::Error, path: &Path) -> String {
             "The file is read-only (its read-only attribute is set). Use Save As to save it under another name, \
              or clear the attribute in the file's properties and save again."
         }
-        ERROR_ACCESS_DENIED => {
-            "You have no permission to change this file or its folder. Use Save As to save it somewhere else."
-        }
+        ERROR_ACCESS_DENIED => access_denied_message(controlled_folder_access()),
         ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION => {
             "Another program has the file open and does not allow changes. Close it there and save again, or use \
              Save As."
@@ -391,6 +389,37 @@ pub fn describe_write_error(e: &std::io::Error, path: &Path) -> String {
         _ => return format!("{e}. Your text is still in the tab."),
     };
     format!("{what} ({e})")
+}
+
+/// Controlled folder access reports a blocked write as a plain "access denied", although the user's permissions are
+/// fine. Whether it was the cause this time cannot be told from the error, so the message only says that it may be.
+fn access_denied_message(controlled_folder_access: bool) -> &'static str {
+    if controlled_folder_access {
+        "Windows did not allow the change. The ransomware protection (Controlled folder access) is on and may be \
+         blocking Kladde in this folder: allow Kladde in Windows Security under Virus & threat protection > \
+         Ransomware protection, then restart Kladde. Or use Save As to save it somewhere else."
+    } else {
+        "You have no permission to change this file or its folder. Use Save As to save it somewhere else."
+    }
+}
+
+/// Whether Microsoft Defender's Controlled folder access blocks programs it does not trust from writing to
+/// protected folders (Documents, Pictures, Desktop and others). Only read after a save was denied.
+#[cfg(windows)]
+fn controlled_folder_access() -> bool {
+    use winreg::{enums::HKEY_LOCAL_MACHINE, RegKey};
+    const FEATURE: &str = r"Windows Defender Exploit Guard\Controlled Folder Access";
+    let mode = |root: &str| -> Option<u32> {
+        let key = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey(format!(r"{root}\{FEATURE}")).ok()?;
+        key.get_value("EnableControlledFolderAccess").ok()
+    };
+    // A group policy wins over the user's own setting. 1 is "block"; the other modes only audit or guard disk sectors.
+    mode(r"SOFTWARE\Policies\Microsoft\Windows Defender").or_else(|| mode(r"SOFTWARE\Microsoft\Windows Defender")) == Some(1)
+}
+
+#[cfg(not(windows))]
+fn controlled_folder_access() -> bool {
+    false
 }
 
 /// Like `describe_write_error`, for opening and reading a file.
@@ -1456,11 +1485,20 @@ mod tests {
         // Everyone (S-1-1-0) may not write the data; the owner can still change the ACL back.
         assert!(icacls(&path, &["/deny", "*S-1-1-0:(WD,AD)"]));
         let err = write(&path, "new", "UTF-8", false, "LF").unwrap_err();
-        assert!(err.contains("no permission"), "{err}");
+        // The wording depends on whether this machine has Controlled folder access on.
+        assert!(err.contains(access_denied_message(controlled_folder_access())), "{err}");
         assert!(icacls(&path, &["/remove:d", "*S-1-1-0"]));
         assert_eq!(fs::read(&path).unwrap(), b"old");
         assert_eq!(names(&dir), ["doc.txt"]);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_denied_save_names_controlled_folder_access_only_when_it_is_on() {
+        assert!(access_denied_message(true).contains("Controlled folder access"));
+        assert!(access_denied_message(true).contains("restart Kladde"));
+        assert!(access_denied_message(false).contains("no permission"));
+        assert!(!access_denied_message(false).contains("Controlled folder access"));
     }
 
     /// A folder that lets the user change its files but not create new ones: no temporary file, the save writes

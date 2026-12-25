@@ -81,7 +81,8 @@ Key mechanisms:
   so it would have replaced such a file), and a file that another program holds without sharing write access (Word,
   Excel). The large save does the same check after its temporary file is written. The large save renames the
   finished temporary file over the target instead (it cannot write in place, see below). Errors of reading and
-  saving are explained (`describe_read_error`, `describe_write_error`: read-only attribute, no permission, another
+  saving are explained (`describe_read_error`, `describe_write_error`: read-only attribute, no permission
+  or, when it is on, Defender's Controlled folder access, which reports a blocked write as "access denied"; another
   program holds the file, not enough space, write-protected drive, network location not reachable), followed by the
   system's message; the tab stays unsaved, so nothing is lost. A test hook simulates a full disk
   (`KLADDE_TEST_DISK_FREE`, isolated profile only; `write_safely_with` in the Rust tests).
